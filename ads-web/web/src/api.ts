@@ -129,6 +129,8 @@ export interface OverviewActual extends PageTotals { dates: number; covered: num
 export interface PageTwo extends SplitState { from: string; to: string; campaigns: { id: string; name: string; spend: number; purchases: number; purchase_value: number; active: boolean | null; daily_budget: number | null }[] | null; error: string | null;
   /** Why on/off and budget are missing (the figures are still there) */
   status_error?: string | null }
+/** Today's bills per page, live from Page365 (GET /api/today-bills). `left` > 0 = still reading, ask again; pages null = couldn't be read */
+export interface TodayBills { on: boolean; at?: string | null; pages?: Record<ShopPage, { orders: number; revenue: number }> | null; left?: number; error?: string | null }
 export interface SignStep { page: number; next: number | null; checked: number; read: number; saved: number; fields: string[]; hits: { order_no: string; date: string; sign: string; field: string; was: ShopPage }[] }
 
 export interface Overview {
@@ -475,6 +477,7 @@ export const api = {
   p365LateSwitch: (on: boolean) => call<{ on: boolean }>('PUT', '/api/p365/late', { on }),
   p365LateDry: (restart: boolean) => call<LateJob>('POST', '/api/p365/late', { restart }),
   pageSplit: (from: string, to: string) => call<SplitState & { bills: PageBill[] }>('GET', `/api/page-split?from=${from}&to=${to}`),
+  todayBills: () => call<TodayBills>('GET', '/api/today-bills'),
   pageTwo: (window: Window) => call<PageTwo>('GET', `/api/page-two?window=${window}`),
   pageSigns: (page: number, apply: boolean) => call<SignStep>('POST', '/api/page-split/signs', { page, apply }),
   pageSplitSwitch: (on: boolean) => call<SplitState & { dates: string[] }>('PUT', '/api/page-split', { on }),

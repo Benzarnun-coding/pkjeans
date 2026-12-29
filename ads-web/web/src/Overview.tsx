@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, parseRange, type GoalStatus, type PageTwo, rangeWindow, WINDOW_LABEL, windowLabel, type CampaignView, type Idea, type Overview as OverviewData, type Preview, type PreviewItem, type Stage, type Window } from './api.ts';
+import { api, parseRange, type GoalStatus, type PageTwo, type TodayBills, rangeWindow, WINDOW_LABEL, windowLabel, type CampaignView, type Idea, type Overview as OverviewData, type Preview, type PreviewItem, type Stage, type Window } from './api.ts';
 import { stageLabel, useCampaignActions } from './actions.tsx';
 import { baht, bahtRange, cvr, num, profitTone, roasTone, time, when } from './fmt.ts';
 import type { RulesTarget } from './RulesPage.tsx';
@@ -44,6 +44,15 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
     if (!data.snapshot) api.pageTwo(window).then((r) => { if (current) setTwo(r); }).catch((e) => { if (current) setTwo({ on: true, since: '', from: '', to: '', campaigns: null, error: e.message }); });
     return () => { current = false; };
   }, [window, data.meta_fetched_at, data.snapshot]);
+  // Today's bills aren't in the books until the morning: read live from Page365, in steps while some are left.
+  const [bills, setBills] = useState<TodayBills | null>(null);
+  useEffect(() => {
+    let current = true;
+    setBills(null);
+    const read = (tries: number): Promise<void> => api.todayBills().then((b) => { if (!current) return; setBills(b); if (b.left && tries > 0) return read(tries - 1); });
+    if (window === 'today' && !data.snapshot) read(12).catch((e) => { if (current) setBills({ on: true, pages: null, error: e.message }); });
+    return () => { current = false; };
+  }, [window, data.meta_fetched_at, data.snapshot]);
   const canSplit = Boolean(data.actual?.by_page || two?.on);
   // While page two is still loading keep the chosen board rather than flashing the whole shop's numbers.
   const view: PageView = canSplit || (!two && !data.snapshot) ? picked : 'all';
@@ -65,6 +74,9 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
   const profitHigh = withProfit.reduce((t, c) => t + (c.profit_high ?? c.profit ?? 0), 0);
   const running = data.campaigns.filter((c) => c.status === 'ACTIVE').length;
   const budget = data.campaigns.filter((c) => c.status === 'ACTIVE').reduce((t, c) => t + (c.daily_budget ?? c.adsets.reduce((a, s) => a + (s.status === 'ACTIVE' ? (s.daily_budget ?? 0) : 0), 0)), 0);
+  // The chosen board's bills so far today; null until all of them are read.
+  const bp = window === 'today' && !actual && bills?.pages && !bills.left ? bills.pages : null;
+  const live = bp && (view === 'all' ? { orders: bp.main.orders + bp.second.orders + bp.unknown.orders, revenue: bp.main.revenue + bp.second.revenue + bp.unknown.revenue } : bp[view]);
   // Page two's switched-on campaigns; null while loading or when Meta didn't say.
   const twoOn = two?.on && two.campaigns && !two.status_error ? two.campaigns.filter((c) => c.active) : null;
   const twoBudget = (twoOn ?? []).reduce((t, c) => t + (c.daily_budget ?? 0), 0);
@@ -94,12 +106,14 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
 
       {/* The goal is the whole shop's, so it only shows on the combined board. */}
       {view === 'all' && <GoalCard month={parseRange(window)?.until.slice(0, 7)} />}
-      {view === 'all' && canSplit && <PagesCompare actual={data.actual} main={mainSum} second={two?.campaigns ? twoSum : null} loading={!two} onPick={choose} />}
+      {view === 'all' && canSplit && <PagesCompare actual={data.actual} main={mainSum} second={two?.campaigns ? twoSum : null} bills={bp} loading={!two} onPick={choose} />}
       {twoMissing && <p className={two ? 'error' : 'muted small'}>{two ? `อ่านค่าแอดเพจสองไม่ได้${two.error ? ` (${two.error})` : ''} ตัวเลขเพจสองจาก Meta ยังไม่รวม` : 'กำลังอ่านค่าแอดเพจสอง…'}</p>}
 
-      {!actual && !data.snapshot && <p className="muted small meta-count">{window === 'today'
-        ? 'ออเดอร์และยอดขายวันนี้เป็นตัวเลขที่ Meta นับ ไม่ใช่บิลจริง · บิล Page365 ของวันนี้เข้าระบบพรุ่งนี้เช้า'
-        : 'ช่วงนี้ยังไม่มีบิล Page365 ออเดอร์และยอดขายเป็นตัวเลขที่ Meta นับ ไม่ใช่บิลจริง'}</p>}
+      {!actual && !data.snapshot && <p className="muted small meta-count">{live
+        ? `ออเดอร์และยอดขายวันนี้มาจากบิล Page365 ถึง ${time(bills!.at!)} (รวมออเดอร์ที่ไม่ได้มาจากแอด)${view === 'main' ? '' : ' · เพจสองดูจากชื่อ P2/STM ในบิล'}${bp!.unknown.orders && view !== 'all' ? ` · อีก ${num(bp!.unknown.orders)} บิลไม่ทราบเพจ` : ''} · ทุนและกำไรมาพรุ่งนี้เช้า`
+        : window === 'today'
+          ? `ออเดอร์และยอดขายวันนี้เป็นตัวเลขที่ Meta นับ ไม่ใช่บิลจริง · ${bills?.error ? `อ่านบิล Page365 ไม่ได้ (${bills.error})` : bills?.left ? `กำลังอ่านบิล Page365 เหลืออีก ${num(bills.left)} ใบ…` : bills && !bills.on ? 'บิล Page365 ของวันนี้เข้าระบบพรุ่งนี้เช้า' : 'กำลังอ่านบิล Page365…'}`
+          : 'ช่วงนี้ยังไม่มีบิล Page365 ออเดอร์และยอดขายเป็นตัวเลขที่ Meta นับ ไม่ใช่บิลจริง'}</p>}
       <div className="kpis">
         {(() => {
           // Real Page365 numbers when uploaded; Meta's tagged figures alongside so the two can be compared.
@@ -112,6 +126,13 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
           const pages = a?.pages?.filter((p) => p.orders) ?? [];
           const split = pages.length > 1;
           const full = a && a.covered === a.dates;
+          if (live) return (
+            <>
+              <Kpi label="ยอดขาย · บิล Page365" value={baht(live.revenue)} sub={`เฉลี่ย ${baht(live.orders ? live.revenue / live.orders : 0)}/ออเดอร์ · Meta นับ ${baht(all.value)}${cut}`} />
+              <Kpi label="ใช้จ่าย" value={view === 'second' && twoMissing ? (two ? 'อ่านไม่ได้' : '…') : baht(all.spend)} sub={`${spending} แคมเปญที่ใช้เงิน`} />
+              <Kpi label="ออเดอร์ · บิล Page365" value={num(live.orders)} sub={`${view === 'all' ? `เพจหลัก ${num(bp!.main.orders)} · เพจสอง ${num(bp!.second.orders)}${bp!.unknown.orders ? ` · ไม่ทราบเพจ ${num(bp!.unknown.orders)}` : ''} · ` : ''}Meta นับว่ามาจากแอด ${num(all.purchases)}`} />
+            </>
+          );
           return (
             <>
               <Kpi label={`ยอดขาย${tag}`} value={baht(a ? a.revenue : all.value)}
@@ -134,7 +155,7 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
         />
         {actual
           ? <Kpi label="ROAS · ของจริง" value={actual.ads ? num(actual.revenue / actual.ads, 2) : '–'} sub={`ยอดขายจริง ÷ ค่าแอด · ตามที่ Meta นับ ${all.spend ? num(all.value / all.spend, 2) : '–'}`} />
-          : <Kpi label="ROAS" value={all.spend ? num(all.value / all.spend, 2) : '–'} sub="ยอดขาย ÷ ค่าแอด (ตามที่ติ๊กใน Meta)" />}
+          : <Kpi label={live ? 'ROAS · Meta นับ' : 'ROAS'} value={all.spend ? num(all.value / all.spend, 2) : '–'} sub="ยอดขาย ÷ ค่าแอด (ตามที่ติ๊กใน Meta)" />}
         {actual ? (
           <Kpi
             label={actual.covered === actual.dates ? 'กำไรสุทธิ · ของจริง Page365' : `กำไรสุทธิ · ของจริง ${actual.covered}/${actual.dates} วัน`}

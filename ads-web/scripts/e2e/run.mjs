@@ -154,6 +154,17 @@ try {
     await page.click('[aria-label="ช่วงเวลา"] button:has-text("วันนี้")');
     await visible('.meta-count:has-text("Meta นับ")');
     if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/second-today.png`, fullPage: true });
+    // Today's bills from Page365, answered here as well (no Page365 login in this run).
+    const b = (orders, revenue) => ({ orders, revenue });
+    await page.route('**/api/today-bills', (r) => r.fulfill({ json: { on: true, date: '2026-12-29', at: '2026-12-29T08:40:00Z', left: 0, error: null, pages: { main: b(80, 40000), second: b(16, 7000), unknown: b(0, 0) } } }));
+    await page.reload();
+    await page.click('[aria-label="ช่วงเวลา"] button:has-text("วันนี้")');
+    await visible('.kpi:has-text("ออเดอร์ · บิล Page365"):has-text("16")');
+    if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/second-bills.png`, fullPage: true });
+    await page.click('.page-switch button:has-text("รวม")');
+    await visible('.kpi:has-text("ออเดอร์ · บิล Page365"):has-text("96")');
+    if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/all-bills.png`, fullPage: true });
+    await page.unroute('**/api/today-bills');
     await page.unroute('**/api/page-two?*');
     await page.click('.page-switch button:has-text("รวม")');
   });

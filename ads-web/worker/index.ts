@@ -1177,6 +1177,13 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     const r = split.on ? await secondCampaigns(env, from, to) : { rows: null, error: null, status_error: undefined };
     return json({ ...split, from, to, campaigns: r.rows, error: r.error, status_error: r.status_error ?? null });
   }
+  // Today's bills per page, read live from Page365 for the overview (todayBills.ts): to look at only.
+  if (path === '/api/today-bills' && method === 'GET') {
+    const split = await loadSplit(env.DB);
+    if (!split.on || !env.P365_COOKIE) return json({ on: false });
+    const { todayBills } = await import('./todayBills.ts');
+    return json({ on: true, ...(await todayBills(env.DB, (p) => p365Call(env, p))) });
+  }
   // Page two's sign (P2 / STM) on bills already in the books, one list page per call; saves only with {apply: true}.
   if (path === '/api/page-split/signs' && method === 'POST') {
     if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');

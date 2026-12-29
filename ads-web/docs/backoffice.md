@@ -190,7 +190,9 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
 - Overview `/`: switch เพจหลัก / เพจสอง / รวม (remembered per browser). A page's board = its bills less its own ad account
   (`pageTotals`); รวม adds a table of both and the goal. Page two's campaigns: `GET /api/page-two`, to look at only:
   the ones switched on now (with budget a day, also when they spent nothing) and the ones that spent in the range. A range without
-  Page365 bills (today) says its orders and sales are Meta's count.
+  Page365 bills says its orders and sales are Meta's count.
+- Today on the overview: orders and sales per page from today's bills, read live from Page365 (`worker/todayBills.ts`,
+  `GET /api/today-bills`, reads only, kept 5 minutes). For looking at only: not stored as orders, not used by the rules or the goal.
 - Signs on bills already in the books, or written after the fetch: "อ่าน P2/STM ใหม่" at the bottom of `/catalog/sales`
   (`POST /api/page-split/signs {page, apply}`, one list page a call; without `apply` a dry run).
 - Page two's spend: `secondPageSpend`, one GET at account level, daily rows checked against the total; unreadable =
