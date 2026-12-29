@@ -170,7 +170,7 @@ async function ensureSecondDraft(env: AutoEnv, note: StoredNote): ReturnType<typ
   const t = Date.parse(note.at);
   if (note.fill_order_no) {
     const mine = await billByNo(env, note.fill_order_no);
-    if (mine?.stage === 'draft' && !(await othersNoteOn(env.DB, mine.no, note.psid))) return { draft: mine };
+    if (mine && !['voided', 'expired'].includes(mine.stage) && !(await othersNoteOn(env.DB, mine.no, note.psid))) return mine.stage === 'draft' ? { draft: mine } : { draft: null, billed: mine };
   }
   const { page, name } = await secondPerson(env, note.psid);
   if (!name) return { draft: null, why: page ? 'อ่านชื่อเฟซบุ๊กของลูกค้าเพจสองไม่ได้ — เปิดบิลเอง' : 'ระบบเข้าเพจสองไม่ได้ (โทเค็น Meta) — เปิดบิลเอง' };
@@ -186,8 +186,9 @@ async function ensureSecondDraft(env: AutoEnv, note: StoredNote): ReturnType<typ
       if (near) return { draft: bill, why: `สรุปซ้ำ: บิล #${bill.no} ใส่ไปแล้วจากสรุปตอน ${bkk(last.at)} น. — ถ้าเป็นการแก้ ให้แก้ในบิลนั้น` };
     }
   }
-  const open = await findBill(env, note, name, async (no) => !!(await otherNoteOn(env.DB, no, note)) || othersNoteOn(env.DB, no, note.psid));
+  const { bill: open, ask } = await findBill(env, note, name, async (no) => !!(await otherNoteOn(env.DB, no, note)) || othersNoteOn(env.DB, no, note.psid));
   if (open) return open.stage === 'draft' ? { draft: open } : { draft: null, billed: open };
+  if (ask) return { draft: null, why: ask };
   const draft = await openOffline(env, name);
   return draft ? { draft } : { draft: null, why: `สั่งเปิดบิล ${p2Name(name)} ใน Page365 แล้วแต่ไม่ได้บิลกลับมา — เปิดบิลเอง` };
 }

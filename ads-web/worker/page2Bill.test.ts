@@ -60,6 +60,30 @@ test('a bill an admin already opened is used; another customer with the same nam
   assert.equal(posts.length, 1);
 });
 
+test('an admin\'s empty bill under the first name is used; two that fit, or one that doesn\'t, asks — never a second bill', async (t) => {
+  const run = async (bills: any[]) => {
+    const s = shop(t, bills);
+    await markSecond(s.d1, ['S1']);
+    const r = await ensureDraft(s.env, NOTE);
+    t.mock.restoreAll();
+    return [r.draft?.no ?? null, /ไม่เปิดบิลซ้ำ/.test(r.why ?? ''), s.posts.length];
+  };
+  const admin = (no: number, name: string, o = {}) => order(no, { customer_name: `p2stm shop-${name}`, ...o });
+  assert.deepEqual(await run([admin(5, 'Somchai'), admin(6, 'Pakin')]), [5, false, 0]);
+  assert.deepEqual(await run([admin(5, 'Somchai'), admin(6, 'Somchai')]), [null, true, 0]);
+  assert.deepEqual(await run([admin(5, 'Somchay')]), [null, true, 0], 'misspelt');
+  assert.deepEqual(await run([admin(5, 'Som')]), [null, true, 0], 'part of a word is not the name');
+  const old = new Date(Date.parse(NOW) - 3_600_000).toISOString();
+  assert.deepEqual(await run([admin(5, 'Pakin', { created_at: old })]), [77, false, 1], 'someone else, long before');
+});
+
+test('a note tied to its bill keeps it: a bill that moved on is not filled and not opened again', async (t) => {
+  const s = shop(t, [order(9, { stage: 'paid', customer_name: 'p2stm shop-x' })]);
+  await markSecond(s.d1, ['S1']);
+  const r = await ensureDraft(s.env, { ...NOTE, fill_order_no: 9 });
+  assert.deepEqual([r.billed?.no, r.draft, s.posts.length], [9, null, 0]);
+});
+
 test('a second note within 2 hours never opens a second bill; no Facebook name → a person', async (t) => {
   const a = shop(t, [order(8, { customer_name: 'P2-Somchai Jai' })]);
   await markSecond(a.d1, ['S1']);
