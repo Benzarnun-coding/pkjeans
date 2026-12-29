@@ -54,8 +54,9 @@ test('return list includes ยกเลิกก่อนส่ง and SKU colum
   assert.equal(orders.get('A2')?.items_raw, '? x1');
 });
 
-test('damaged / incomplete condition is a review flag', () => {
+test('damaged / incomplete condition is a review flag; a blank condition is not', () => {
   assert.deepEqual(conditionFlags('ครบ'), []);
+  assert.deepEqual(conditionFlags(''), []);
   assert.deepEqual(conditionFlags('เสียหาย'), ['สภาพ: เสียหาย']);
   assert.deepEqual(conditionFlags('ไม่ครบ'), ['สภาพ: ไม่ครบ']);
 });
@@ -289,13 +290,13 @@ test('someone else confirming between the check and the write adds nothing twice
   assert.deepEqual([out.ok, out.errors.length, moves()], [0, 1, []]);
 });
 
-test('a blank or bad condition is refused in a batch, allowed one by one', async () => {
-  assert.deepEqual(conditionFlags(''), ['ยังไม่ได้ระบุสภาพ']);
+test('a bad condition is refused in a batch, allowed one by one; a blank condition may go in the batch', async () => {
+  assert.deepEqual(conditionFlags(''), []);
   assert.deepEqual(conditionFlags('ครบ'), []);
   const { d1, raw } = twoWarehouses();
   const add = raw.prepare("INSERT INTO stock_sheet_returns (id, order_id, condition, items, created_by, created_at) SELECT ?, ?, ?, items, 't', 't' FROM stock_sheet_returns WHERE id = 1");
   add.run(2, 'O2', ''); add.run(3, 'O3', 'เสียหาย');
   const out = await decideSheetReturns(d1, [1, 2, 3], true, 'owner');
-  assert.deepEqual([out.ok, out.errors.map((e) => e.id)], [1, [2, 3]]);
-  assert.equal((await decideSheetReturns(d1, [2], true, 'owner')).ok, 1);
+  assert.deepEqual([out.ok, out.errors.map((e) => e.id)], [2, [3]]);
+  assert.equal((await decideSheetReturns(d1, [3], true, 'owner')).ok, 1);
 });

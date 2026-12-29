@@ -56,9 +56,11 @@ export async function readSheetValues(token: string, sheetId: string, range: str
   return ((d.values ?? []) as unknown[][]).map((row) => row.map((c) => String(c ?? '')));
 }
 
-/** Writes cells; does not touch any range that is not listed. */
+/** Writes cells; does not touch any range that is not listed. Chunked so a confirm of many scan rows stays inside one Sheets request size. */
 export async function writeSheetValues(token: string, sheetId: string, data: { range: string; values: string[][] }[]): Promise<void> {
   if (!data.length) return;
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values:batchUpdate`;
-  await sheetsFetch(token, url, { method: 'POST', body: JSON.stringify({ valueInputOption: 'RAW', data }) });
+  for (let i = 0; i < data.length; i += 400) {
+    await sheetsFetch(token, url, { method: 'POST', body: JSON.stringify({ valueInputOption: 'RAW', data: data.slice(i, i + 400) }) });
+  }
 }
