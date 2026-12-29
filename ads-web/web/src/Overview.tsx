@@ -65,6 +65,9 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
   const profitHigh = withProfit.reduce((t, c) => t + (c.profit_high ?? c.profit ?? 0), 0);
   const running = data.campaigns.filter((c) => c.status === 'ACTIVE').length;
   const budget = data.campaigns.filter((c) => c.status === 'ACTIVE').reduce((t, c) => t + (c.daily_budget ?? c.adsets.reduce((a, s) => a + (s.status === 'ACTIVE' ? (s.daily_budget ?? 0) : 0), 0)), 0);
+  // Page two's switched-on campaigns; null while loading or when Meta didn't say.
+  const twoOn = two?.on && two.campaigns && !two.status_error ? two.campaigns.filter((c) => c.active) : null;
+  const twoBudget = (twoOn ?? []).reduce((t, c) => t + (c.daily_budget ?? 0), 0);
   const stage = data.stages.find((s) => s.id === stageTab) ?? null;
 
   return (
@@ -94,11 +97,14 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
       {view === 'all' && canSplit && <PagesCompare actual={data.actual} main={mainSum} second={two?.campaigns ? twoSum : null} loading={!two} onPick={choose} />}
       {twoMissing && <p className={two ? 'error' : 'muted small'}>{two ? `อ่านค่าแอดเพจสองไม่ได้${two.error ? ` (${two.error})` : ''} ตัวเลขเพจสองจาก Meta ยังไม่รวม` : 'กำลังอ่านค่าแอดเพจสอง…'}</p>}
 
+      {!actual && !data.snapshot && <p className="muted small meta-count">{window === 'today'
+        ? 'ออเดอร์และยอดขายวันนี้เป็นตัวเลขที่ Meta นับ ไม่ใช่บิลจริง · บิล Page365 ของวันนี้เข้าระบบพรุ่งนี้เช้า'
+        : 'ช่วงนี้ยังไม่มีบิล Page365 ออเดอร์และยอดขายเป็นตัวเลขที่ Meta นับ ไม่ใช่บิลจริง'}</p>}
       <div className="kpis">
         {(() => {
           // Real Page365 numbers when uploaded; Meta's tagged figures alongside so the two can be compared.
           const a = actual;
-          const tag = a ? (a.covered === a.dates ? ' · ของจริง' : ` · ของจริง ${a.covered}/${a.dates} วัน`) : '';
+          const tag = a ? (a.covered === a.dates ? ' · ของจริง' : ` · ของจริง ${a.covered}/${a.dates} วัน`) : ' · Meta นับ';
           // Says so when known-wrong Meta purchases (Settings → meta_adjustments) were taken off the Meta figures.
           const cut = view !== 'second' && data.adjusted && (data.adjusted.value > 0 || data.adjusted.purchases > 0)
             ? ` · หักยอดที่ Meta นับผิดแล้ว ${baht(data.adjusted.value)}${data.adjusted.purchases ? ` (${num(data.adjusted.purchases)} ออเดอร์)` : ''}` : '';
@@ -148,9 +154,13 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
         )}
       </div>
       {view !== 'second' && <p className="muted small meta-line">
-        เปิดอยู่ {running} แคมเปญ · งบรวม {baht(budget)}/วัน
+        {view === 'all' && twoOn
+          ? <>เปิดอยู่ {running + twoOn.length} แคมเปญ (เพจหลัก {running} · เพจสอง {twoOn.length}) · งบรวม {baht(budget + twoBudget)}/วัน</>
+          : <>{canSplit && view === 'all' ? 'เพจหลัก' : ''}เปิดอยู่ {running} แคมเปญ · งบรวม {baht(budget)}/วัน</>}
         {data.last_run && <> · รันกฎล่าสุด {when(data.last_run.run_at)} — {data.last_run.summary}</>}
       </p>}
+
+      {view === 'second' && twoOn && <p className="muted small meta-line">เปิดอยู่ {twoOn.length} แคมเปญ · งบรวม {baht(twoBudget)}/วัน</p>}
 
       {view !== 'main' && two?.on && two.campaigns && <PageTwoCampaigns two={two} />}
       {view !== 'second' && <><StageTabs stages={data.stages} campaigns={data.campaigns} value={stageTab} onChange={onStageTab} withAll />

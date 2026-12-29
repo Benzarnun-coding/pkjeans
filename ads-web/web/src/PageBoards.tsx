@@ -56,22 +56,26 @@ export function PagesCompare({ actual, main, second, loading, onPick }: { actual
 
 export function PageTwoCampaigns({ two }: { two: PageTwo }) {
   const rows = two.campaigns ?? [];
+  const on = rows.filter((c) => c.active);
   return (
     <section className="card table-card">
       <div className="table-card-head">
         <div>
-          <h2>แคมเปญเพจสอง {num(rows.length)} ตัว</h2>
+          <h2>แคมเปญเพจสอง {two.status_error ? `${num(rows.length)} ตัว` : `เปิดอยู่ ${num(on.length)} ตัว`}</h2>
           <p className="muted small">ค่าแอดและยอดตามที่ Meta นับในบัญชี PKjeans2 · ดูอย่างเดียว กฎอัตโนมัติไม่แตะบัญชีนี้</p>
+          {two.status_error && <p className="error">อ่านสถานะเปิด/ปิดและงบไม่ได้ ({two.status_error})</p>}
         </div>
       </div>
-      {rows.length === 0 ? <p className="muted small" style={{ padding: '0 18px 12px' }}>ช่วงนี้ไม่มีแคมเปญที่ใช้เงิน</p> : (
+      {rows.length === 0 ? <p className="muted small" style={{ padding: '0 18px 12px' }}>ไม่มีแคมเปญที่เปิดอยู่หรือใช้เงินในช่วงนี้</p> : (
         <div className="table-wrap">
           <table className="data-table">
-            <thead><tr><th>แคมเปญ</th><th className="num">ใช้จ่าย</th><th className="num">ออเดอร์</th><th className="num">ยอดขาย</th><th className="num">ค่าแอด/ออเดอร์</th><th className="num">ROAS</th></tr></thead>
+            <thead><tr><th>แคมเปญ</th><th>สถานะ</th><th className="num">งบ/วัน</th><th className="num">ใช้จ่าย</th><th className="num">ออเดอร์ (Meta)</th><th className="num">ยอดขาย (Meta)</th><th className="num">ค่าแอด/ออเดอร์</th><th className="num">ROAS</th></tr></thead>
             <tbody>
               {rows.map((c) => (
                 <tr key={c.id}>
                   <td>{c.name}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{c.active === null ? '–' : <><i className={`status-dot ${c.active ? 'on' : ''}`} />{c.active ? 'เปิดอยู่' : 'หยุดอยู่'}</>}</td>
+                  <td className="num">{c.daily_budget ? baht(c.daily_budget) : '–'}</td>
                   <td className="num">{baht(c.spend)}</td>
                   <td className="num">{num(c.purchases)}</td>
                   <td className="num">{baht(c.purchase_value)}</td>

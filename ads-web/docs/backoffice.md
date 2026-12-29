@@ -188,7 +188,9 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
   overview cards, goal card, daily sales (rows `page-second` / `page-unknown`), profit page and the Discord numbers. Don't show a main-only total.
   An unknown bill lowers a day's credited share (the rules' 80% check); page two's bills don't.
 - Overview `/`: switch เพจหลัก / เพจสอง / รวม (remembered per browser). A page's board = its bills less its own ad account
-  (`pageTotals`); รวม adds a table of both and the goal. Page two's campaigns: `GET /api/page-two`, to look at only.
+  (`pageTotals`); รวม adds a table of both and the goal. Page two's campaigns: `GET /api/page-two`, to look at only:
+  the ones switched on now (with budget a day, also when they spent nothing) and the ones that spent in the range. A range without
+  Page365 bills (today) says its orders and sales are Meta's count.
 - Signs on bills already in the books, or written after the fetch: "อ่าน P2/STM ใหม่" at the bottom of `/catalog/sales`
   (`POST /api/page-split/signs {page, apply}`, one list page a call; without `apply` a dry run).
 - Page two's spend: `secondPageSpend`, one GET at account level, daily rows checked against the total; unreadable =

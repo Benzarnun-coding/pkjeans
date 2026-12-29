@@ -218,9 +218,17 @@ test("page two's campaigns: Meta's purchases once, GET only, an error instead of
   const { d1 } = await shop();
   const env = { DB: d1, META_ACCESS_TOKEN: 't', META_AD_ACCOUNT_ID_2: 'act_2' };
   let body: unknown = { error: { message: 'no' } };
-  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(body)));
+  let live: unknown = { error: { message: 'no status' } };
+  const methods: (string | undefined)[] = [];
+  t.mock.method(globalThis, 'fetch', async (u: URL, init?: RequestInit) => { methods.push(init?.method); return new Response(JSON.stringify(u.pathname.endsWith('/campaigns') ? live : body)); });
   assert.deepEqual(await secondCampaigns(env, DAY, DAY), { rows: null, error: 'no' });
   const two = (v: string) => [{ action_type: 'omni_purchase', value: v }, { action_type: 'purchase', value: v }];
   body = { data: [{ date_start: DAY, campaign_id: '7', campaign_name: 'A', spend: '100', actions: two('2'), action_values: two('900') }, { date_start: DAY, campaign_id: '8', campaign_name: 'B', spend: '0' }] };
-  assert.deepEqual((await secondCampaigns(env, DAY, DAY)).rows, [{ id: '7', name: 'A', spend: 100, purchases: 2, purchase_value: 900 }]);
+  const a = { id: '7', name: 'A', spend: 100, purchases: 2, purchase_value: 900 };
+  assert.deepEqual(await secondCampaigns(env, DAY, DAY), { rows: [{ ...a, active: null, daily_budget: null }], error: null, status_error: 'no status' }, 'figures still come when on/off cannot be read');
+  // B is on without spend (its own budget), C's budget sits on its ad sets, A spent but is off now.
+  live = { data: [{ id: '8', name: 'B', daily_budget: '5000' }, { id: '9', name: 'C', adsets: { data: [{ effective_status: 'ACTIVE', daily_budget: '7000' }, { effective_status: 'PAUSED', daily_budget: '9000' }] } }] };
+  const none = { spend: 0, purchases: 0, purchase_value: 0, active: true };
+  assert.deepEqual(await secondCampaigns(env, DAY, DAY), { rows: [{ id: '8', name: 'B', ...none, daily_budget: 50 }, { id: '9', name: 'C', ...none, daily_budget: 70 }, { ...a, active: false, daily_budget: null }], error: null });
+  assert.ok(methods.every((m) => m === undefined || m === 'GET'));
 });

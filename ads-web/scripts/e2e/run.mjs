@@ -142,6 +142,20 @@ try {
     await visible('.meta-line');
     await page.click('.page-switch button:has-text("รวม")');
     await visible('h2:has-text("เทียบสองเพจ")');
+    // Page two's account isn't mocked in the Worker: answer its one read here to see on/off, budget and the Meta label.
+    const row = (id, name, spend, active, daily_budget) => ({ id, name, spend, purchases: 1, purchase_value: 299, active, daily_budget });
+    await page.route('**/api/page-two?*', (r) => r.fulfill({ json: { on: true, since: '2026-12-15', from: '2026-12-29', to: '2026-12-29', error: null, status_error: null, campaigns: [row('1', 'P2 on', 20, true, 50), row('2', 'P2 off', 30, false, null)] } }));
+    await page.reload();
+    await visible('.meta-line:has-text("เพจสอง 1")');
+    await page.click('.page-switch button:has-text("เพจสอง")');
+    await visible('h2:has-text("แคมเปญเพจสอง เปิดอยู่ 1 ตัว")');
+    await visible('tr:has-text("P2 on"):has-text("เปิดอยู่"):has-text("50")');
+    await visible('tr:has-text("P2 off"):has-text("หยุดอยู่")');
+    await page.click('[aria-label="ช่วงเวลา"] button:has-text("วันนี้")');
+    await visible('.meta-count:has-text("Meta นับ")');
+    if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/second-today.png`, fullPage: true });
+    await page.unroute('**/api/page-two?*');
+    await page.click('.page-switch button:has-text("รวม")');
   });
 
   await step('the manual PDF is served', async () => {

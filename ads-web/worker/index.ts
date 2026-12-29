@@ -1174,8 +1174,8 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     const split = await loadSplit(env.DB);
     const dates = windowDates(parseView(url.searchParams.get('window')));
     const from = dates[0] < split.since ? split.since : dates[0], to = dates[dates.length - 1];
-    const r = split.on ? await secondCampaigns(env, from, to) : { rows: null, error: null };
-    return json({ ...split, from, to, campaigns: r.rows, error: r.error });
+    const r = split.on ? await secondCampaigns(env, from, to) : { rows: null, error: null, status_error: undefined };
+    return json({ ...split, from, to, campaigns: r.rows, error: r.error, status_error: r.status_error ?? null });
   }
   // Page two's sign (P2 / STM) on bills already in the books, one list page per call; saves only with {apply: true}.
   if (path === '/api/page-split/signs' && method === 'POST') {
