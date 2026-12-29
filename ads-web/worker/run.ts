@@ -73,7 +73,12 @@ export type WebRunReport = RunReport & {
   decisions: (RunReport['decisions'][number] & { group?: string })[];
   /** Stage changes; applied only when not a dry run */
   moves: (MoveDecision & { applied?: boolean })[];
+  /** Page two's runs only */
+  winners?: WinnerToCopy[];
 };
+
+/** A winner at the per-campaign cap, worth a copy. */
+export interface WinnerToCopy { id: string; name: string; plan: string; detail: Record<string, unknown> }
 
 /** A run on page two's ad account: `account` replaces the main one, `max_total` is its own cap a day. */
 export interface SecondRun { account: string; max_total: number }
@@ -139,6 +144,22 @@ export async function runAutomation(env: RunEnv, meta: MetaLike, opts: { trigger
     // Pauses and moves down to retest follow the rules without asking (Benz 2026-11-12: "มันต้องเข้าสูตรเราสิ ไม่ใช่มา
     // ถามเอง"); guardrails.ask_before_stop = true brings the Discord question back. Copies (dup) are still offered.
     const ask = settings.guardrails.ask_before_stop === true;
+    const winnersToCopy = async (): Promise<WinnerToCopy[]> => {
+      const done = await env.DB.prepare(`SELECT entity_id FROM proposals WHERE kind = 'dup' AND status = 'approved' AND decided_at >= ?`).bind(new Date(now.getTime() - 7 * 86_400_000).toISOString()).all<{ entity_id: string }>().then((r) => new Set(r.results.map((x) => x.entity_id))).catch(() => new Set<string>());
+      const out: WinnerToCopy[] = [];
+      for (const c of entities) {
+        const m = c.metrics.last_3d;
+        if (c.level !== 'campaign' || c.status !== 'ACTIVE' || !m || c.daily_budget === null || done.has(c.id)) continue;
+        if (cs.get(c.id)?.stage_id !== 'winning' || c.daily_budget < (winners.get(c.id) ?? settings.guardrails.max_daily_budget) * 0.9) continue;
+        const cbe = be(c.id);
+        if (cbe === null || m.roas < cbe * 1.5 || m.purchases < 10) continue;
+        out.push({ id: c.id, name: c.name, plan: `ROAS 3 วัน ${m.roas.toFixed(2)} ≥ 1.5× คุ้มทุน ${cbe.toFixed(2)} และงบชนเพดาน ${c.daily_budget}`,
+          detail: { level: 'campaign', budget: c.daily_budget, new_budget: Math.max(settings.guardrails.start_daily_budget ?? DUP_START_BUDGET, settings.guardrails.min_daily_budget), roas: m.roas, breakeven: cbe, purchases: m.purchases } });
+      }
+      return out;
+    };
+    // Page two's are copied by page2Grow.ts after the run, without a question.
+    if (opts.second) report.winners = await winnersToCopy();
     const proposals: Proposal[] = [];
     // Discord questions are the main page's: page two never opens one (nor closes the main page's open ones).
     if (opts.second && ask) for (const d of plan.decisions) if (!d.skipped_reason && d.action.type === 'pause') d.skipped_reason = 'ตั้งให้ถามก่อนหยุด — เพจสองยังไม่มีคำถามใน Discord';
@@ -167,16 +188,7 @@ export async function runAutomation(env: RunEnv, meta: MetaLike, opts: { trigger
       // A winner sitting at the per-campaign cap and still well above break-even: offer a copy (new campaign at a
       // small budget) so it can grow without pushing the original past the cap. Once approved, not asked again for 7 days.
       {
-        const done = await env.DB.prepare(`SELECT entity_id FROM proposals WHERE kind = 'dup' AND status = 'approved' AND decided_at >= ?`).bind(new Date(now.getTime() - 7 * 86_400_000).toISOString()).all<{ entity_id: string }>().then((r) => new Set(r.results.map((x) => x.entity_id))).catch(() => new Set<string>());
-        for (const c of entities) {
-          const m = c.metrics.last_3d;
-          if (c.level !== 'campaign' || c.status !== 'ACTIVE' || !m || c.daily_budget === null || done.has(c.id)) continue;
-          if (cs.get(c.id)?.stage_id !== 'winning' || c.daily_budget < (winners.get(c.id) ?? settings.guardrails.max_daily_budget) * 0.9) continue;
-          const cbe = be(c.id);
-          if (cbe === null || m.roas < cbe * 1.5 || m.purchases < 10) continue;
-          hold('dup', c.id, c.name, 'dup-winner', `ROAS 3 วัน ${m.roas.toFixed(2)} ≥ 1.5× คุ้มทุน ${cbe.toFixed(2)} และงบชนเพดาน ${c.daily_budget}`,
-            { level: 'campaign', budget: c.daily_budget, new_budget: Math.max(settings.guardrails.start_daily_budget ?? DUP_START_BUDGET, settings.guardrails.min_daily_budget), roas: m.roas, breakeven: cbe, purchases: m.purchases, actual });
-        }
+        for (const w of await winnersToCopy()) hold('dup', w.id, w.name, 'dup-winner', w.plan, { ...w.detail, actual });
       }
       await saveProposals(env.DB, proposals);
     }

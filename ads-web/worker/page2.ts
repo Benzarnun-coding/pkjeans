@@ -8,11 +8,13 @@
 // Whose chat it is comes from second_psids, written before anything else is done with a delivery (webhook.ts).
 
 export type P2Mode = 'off' | 'dry' | 'on';
-export type P2Part = 'rules' | 'fill' | 'purchases';
-export const P2_PARTS: P2Part[] = ['rules', 'fill', 'purchases'];
+export type P2Part = 'rules' | 'fill' | 'purchases' | 'grow';
+export const P2_PARTS: P2Part[] = ['rules', 'fill', 'purchases', 'grow'];
 
 export interface Page2Config {
   rules: P2Mode; fill: P2Mode; purchases: P2Mode;
+  /** copies of winners, a higher cap, new test ads (page2Grow.ts) */
+  grow: P2Mode;
   /** Meta dataset of page two for its purchases */
   dataset_id: string;
   /** Total budget a day over page two's switched-on ads: only stops increases, like the main cap */
@@ -25,7 +27,7 @@ export const SECOND_PAGE_ID = '161176587085952';
 export const page2Id = (env: { META_PAGE_ID_2?: string }) => env.META_PAGE_ID_2 ?? SECOND_PAGE_ID;
 
 const KEY = 'page2';
-const DEFAULT: Page2Config = { rules: 'dry', fill: 'dry', purchases: 'dry', dataset_id: '', max_total: 2000, since: {} };
+const DEFAULT: Page2Config = { rules: 'dry', fill: 'dry', purchases: 'dry', grow: 'dry', dataset_id: '', max_total: 2000, since: {} };
 const isMode = (v: unknown): v is P2Mode => v === 'off' || v === 'dry' || v === 'on';
 
 /** Throws when it can't be read: a caller about to write something must not guess. */
@@ -125,6 +127,8 @@ export interface Page2Status {
   last_chat_at: string | null;
   dry: { kind: 'fill' | 'purchase'; at: string; ok: number; value: number | null; detail: string | null; text: string | null }[];
   run: { run_at: string; dry_run: number; summary: string; report: unknown } | null;
+  /** What page2Grow.ts did or would do after the last run */
+  grow: { at: string; live: boolean; lines: string[] } | null;
 }
 
 /** Everything the settings card shows. */
@@ -132,7 +136,7 @@ export async function page2Status(db: D1Database, now = new Date()): Promise<Pag
   const since = new Date(now.getTime() - 7 * 86_400_000).toISOString();
   const IN = 'psid IN (SELECT psid FROM second_psids)';
   const n = (sql: string) => db.prepare(sql).bind(since).first<{ n: number }>().then((r) => r?.n ?? 0);
-  const [config, chats, from_ads, notes, last, dry, run] = await Promise.all([
+  const [config, chats, from_ads, notes, last, dry, run, grow] = await Promise.all([
     loadPage2(db),
     n(`SELECT COUNT(DISTINCT psid) n FROM chat_messages WHERE at >= ? AND ${IN}`),
     n(`SELECT COUNT(DISTINCT psid) n FROM ad_referrals WHERE at >= ? AND ad_id IS NOT NULL AND ${IN}`),
@@ -140,6 +144,7 @@ export async function page2Status(db: D1Database, now = new Date()): Promise<Pag
     db.prepare(`SELECT MAX(at) at FROM chat_messages WHERE ${IN}`).first<{ at: string | null }>(),
     db.prepare('SELECT d.kind, d.at, d.ok, d.value, d.detail, n.text FROM page2_dry d LEFT JOIN order_notes n ON n.mid = d.mid ORDER BY d.at DESC LIMIT 60').all<Page2Status['dry'][number]>().then((r) => r.results),
     db.prepare("SELECT run_at, dry_run, summary, report FROM runs WHERE trigger LIKE 'page2%' ORDER BY id DESC LIMIT 1").first<{ run_at: string; dry_run: number; summary: string; report: string }>(),
+    db.prepare("SELECT value FROM meta_capi WHERE key = 'page2_grow_last'").first<{ value: string }>(),
   ]);
-  return { config, week: { chats, from_ads, notes }, last_chat_at: last?.at ?? null, dry, run: run ? { ...run, report: JSON.parse(run.report) } : null };
+  return { config, week: { chats, from_ads, notes }, last_chat_at: last?.at ?? null, dry, run: run ? { ...run, report: JSON.parse(run.report) } : null, grow: grow ? JSON.parse(grow.value) : null };
 }

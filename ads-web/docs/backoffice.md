@@ -212,13 +212,19 @@ Settings card "เพจสอง (Stm Shop) ทำงานเอง", three pa
 - **กฎแอด:** after each main run the same stage rules run on PKjeans2 (`secondRun` in index.ts, trigger `page2:…`), with real sales from
   page two's bills credited to its ads (`conversion_hours2`, its own referrals), its own total cap (default 2,000/day, only stops
   increases) and the shared guardrails. Unstaged campaigns go to ทดลอง in our database even on a trial run, or no rule would
-  look at them. No winner copies (`dup`), no cap raise, no Discord questions for page two; a live run posts to Discord, a trial one doesn't.
+  look at them. No Discord questions for page two; a live run posts to Discord, a trial one doesn't.
   "ลองรันกฎตอนนี้" = `POST /api/page2/dry-run`.
 - **เติมบิล:** page two is not connected to Page365. The chat, photos and Facebook name are read from the page (Meta); the bill is opened
   without a chat (`POST orders/offline.json`, the orders page's "เปิดบิล" button), named `P2-<Facebook name>`, then items, then address.
   The name stays (no PK-1234 prefix; ⛔ still goes in front). Before opening: the bill of this note, of the customer's last note, or one
   an admin opened under the same name is used instead. The bill stays a draft: Page365 has no chat to send it to.
   On = notes typed after the switch. Trial results: `page2_dry`.
+- **โตเอง** (`grow`, `worker/page2Grow.ts`, migration 0090 `page2_ads`): after each page-two rule run, real only when กฎแอด is ทำจริง too. (1) Monday
+  morning: real 7-day MER (≥ 6 uploaded days) ≥ `goal.scale_mer` → its cap +`scale_pct`, by itself up to 5,000. (2) A winner at the
+  per-campaign cap (the main page's `dup` test) is copied into testing, one a run. (3) A test ad (start budget, stage experiment, one a run,
+  3 at a time) from a main-page post a person passed in Discord, that graduated and has ≥ 5 Page365 orders: same picture and caption,
+  page two's own ad set settings; a caption naming another model, or already running on page two, is skipped. All inside page two's cap.
+  Last result: `meta_capi` `page2_grow_last`, shown on the card.
 - **ส่งยอดซื้อ:** the note's sale to Meta as page two's, to page two's own dataset (refuses to go on without one, or with the main page's).
   Admins must stop tagging sales in page two's inbox first: both together count twice, and Meta can't delete a purchase.
 

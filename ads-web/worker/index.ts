@@ -58,6 +58,7 @@ import { aiEnabled, askAI, botErrors, botRateText, citeKey, INSIGHT_SYSTEM, insi
 import { editKb, fixedBefore, kbMessage, kbModal, rewriteKb, kbPasteText, listKb, markApplied, postBot, proposeItems, repeatsText, setKbStatus, speaker, type KbItem } from './botKb.ts';
 import { checkDoc, docIdFrom, docLive, docText, loadDocSettings, saveDocSettings, serviceEmail, writeDoc } from './botKbDoc.ts';
 import { pollSecond } from './page2Poll.ts';
+import { growSecond, type GrowMeta } from './page2Grow.ts';
 import { closeCase, customerName, serviceAlerts, servicePreview } from './serviceAlert.ts';
 import { familyStats, postIdeas, postIdeasText, spendForUploadedDays } from './postIdeas.ts';
 import { dayNet, goalLastDay, goalStatus, monthDates, nextCap, type DayNet, type GoalStatus } from './goal.ts';
@@ -92,7 +93,7 @@ import { shadowStats, shadowStep } from './noteShadow.ts';
 import { aiCostFacts, aiCostText } from './aiCost.ts';
 import { closeCase as closeBillCase, keyMatches, readClose, recentClosed } from './caseDone.ts';
 import { autoReadyMode, autoSendMode, readySweep, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
-import { loadPage2, page2Status, savePage2, MAIN_PSID } from './page2.ts';
+import { loadPage2, page2Id, page2Status, savePage2, MAIN_PSID } from './page2.ts';
 import { connectSecond, secondConnected, nameHashes, pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
 
@@ -716,7 +717,7 @@ function metaFor2(env: Env): MetaLike | null {
 }
 
 /** The stage rules on page two's ad account (page2.ts): for real only when its switch is on, else a dry run. */
-async function secondRun(env: Env, trigger: string, forceDry = false): Promise<Awaited<ReturnType<typeof runAutomation>> | null> {
+async function secondRun(env: Env, trigger: string, forceDry = false, capDay = false): Promise<Awaited<ReturnType<typeof runAutomation>> | null> {
   const meta = metaFor2(env);
   if (!meta || !(await loadSplit(env.DB)).on) return null;
   const cfg = await loadPage2(env.DB);
@@ -727,6 +728,15 @@ async function secondRun(env: Env, trigger: string, forceDry = false): Promise<A
   const main = await loadSettings(env.DB);
   const report = await runAutomation(env, meta, { trigger: `page2:${trigger}`, dryRun: forceDry || cfg.rules !== 'on' || main.dry_run, second: { account: env.META_AD_ACCOUNT_ID_2!, max_total: cfg.max_total } });
   if (!report.dry_run) await env.DB.prepare("DELETE FROM meta_cache WHERE key LIKE 'page2camp3:%'").run();
+  if (cfg.grow !== 'off') {
+    // Real only when the rules acted for real too: a new ad nobody cuts would just spend.
+    const live = cfg.grow === 'on' && !report.dry_run && !main.kill_switch && !report.errors.length;
+    const spend = await secondPageSpend(env, bkkDate(7), bkkDate(1));
+    const g = await growSecond(env.DB, meta as GrowMeta, { live, capDay, cfg, pageId: page2Id(env), goal: main.goal, winners: report.winners ?? [], spend: spend.rows,
+      startBudget: Math.max(main.guardrails.start_daily_budget ?? DUP_START_BUDGET, main.guardrails.min_daily_budget) });
+    await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('page2_grow_last', ?)").bind(JSON.stringify(g)).run();
+    if (g.did.length) await pushDiscord(`🤖 **เพจสอง (Stm Shop) โตเอง**\n${g.did.map((t) => `• ${t}`).join('\n')}`, env.DISCORD_WEBHOOK_URL).catch(() => false);
+  }
   return report;
 }
 
@@ -846,7 +856,7 @@ async function rulesRun(env: Env, morning: boolean, trigger: string): Promise<vo
   const day = new Date(Date.now() + 7 * 3_600_000).getUTCDay();
   await runAutomation(env, meta, { trigger })
     // Then the same rules on page two's ads (its own switch, starts as a dry run).
-    .then(() => secondRun(env, trigger).catch((err) => console.error('page two run', err)))
+    .then(() => secondRun(env, trigger, false, morning && day === 1).catch((err) => console.error('page two run', err)))
     // Monday morning: ask whether the shop-wide daily cap may grow (goal.ts).
     .then(() => (morning && day === 1 ? scaleCheck(env).catch((err) => console.error('scale', err)) : null))
     // Monday: the central brain reads the week and adjusts within its bounds (brain.ts).

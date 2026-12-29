@@ -1,4 +1,4 @@
-// Settings card for page two (Stm Shop) working by itself: worker/page2.ts. Three switches, each off / dry / on.
+// Settings card for page two (Stm Shop) working by itself: worker/page2.ts. Four switches, each off / dry / on.
 
 import { useEffect, useState } from 'react';
 import { baht, num, when } from './fmt.ts';
@@ -6,18 +6,20 @@ import { RunResult } from './History.tsx';
 import { useUi } from './ui.tsx';
 
 type Mode = 'off' | 'dry' | 'on';
-type Part = 'rules' | 'fill' | 'purchases';
-interface Config { rules: Mode; fill: Mode; purchases: Mode; dataset_id: string; max_total: number }
+type Part = 'rules' | 'fill' | 'purchases' | 'grow';
+interface Config { rules: Mode; fill: Mode; purchases: Mode; grow: Mode; dataset_id: string; max_total: number }
 interface Dry { kind: 'fill' | 'purchase'; at: string; ok: number; value: number | null; detail: string | null; text: string | null }
 interface Status {
   config: Config; connected: boolean | null; week: { chats: number; from_ads: number; notes: number }; last_chat_at: string | null;
   dry: Dry[]; run: { run_at: string; dry_run: number; summary: string; report: any } | null;
+  grow: { at: string; live: boolean; lines: string[] } | null;
 }
 
 const PARTS: [Part, string, string, string][] = [
   ['rules', 'กฎแอด', 'กฎกลุ่มชุดเดียวกับเพจหลัก หลังรอบ 08:00 และ 20:00', 'ระบบจะเพิ่ม/ลดงบและหยุดแอดจริงในบัญชี PKjeans2'],
   ['fill', 'เติมบิล', 'แอดมินพิมพ์สรุปในแชทเพจสอง ระบบเปิดบิล "P2-ชื่อเฟซบุ๊ก" ใน Page365 แล้วใส่สินค้าและที่อยู่', 'ระบบจะเปิดบิลจริงใน Page365 จากสรุปที่พิมพ์หลังจากนี้ · แอดมินต้องเลิกเปิดบิลเพจสองเอง ไม่งั้นอาจได้บิลซ้ำ · บิลจะค้างเป็นร่าง ระบบไม่ส่งบิลให้ลูกค้าเพจสอง'],
   ['purchases', 'ส่งยอดซื้อให้ Meta', 'ส่งยอดตอนแอดมินพิมพ์สรุป แทนการติ๊กยอดในกล่องแชท', 'แอดมินต้องเลิกติ๊กยอดในกล่องแชทเพจสองก่อน ไม่งั้น Meta นับซ้ำ และยอดที่ส่งแล้วลบไม่ได้'],
+  ['grow', 'โตเอง', 'คัดลอกแอดชนะ · ขยายเพดานงบทุกวันจันทร์ · เปิดแอดทดสอบจากโพสต์เพจหลักที่คนกดผ่านและขายได้แล้ว (ต้องเปิดกฎแอดด้วย)', 'ระบบจะเปิดแอดใหม่และใช้เงินจริงในบัญชี PKjeans2 ไม่เกินเพดานงบรวมเพจสอง · เพดานขยายเองได้ถึง 5,000 บาท/วัน'],
 ];
 const MODES: [Mode, string][] = [['off', 'ปิด'], ['dry', 'ทดลอง'], ['on', 'ทำจริง']];
 
@@ -89,6 +91,7 @@ export function Page2Card() {
             <button className="ghost" disabled={!!busy} onClick={() => act('run', () => call('POST', '/api/page2/dry-run'), 'ลองรันกฎเพจสองแล้ว ยังไม่ได้แตะแอด')}>{busy === 'run' ? 'กำลังลอง…' : 'ลองรันกฎตอนนี้'}</button>
           </div>
           {st.run && <details open><summary>กฎแอดรอบล่าสุด {when(st.run.run_at)}{st.run.dry_run ? ' (ทดลอง)' : ''}: {st.run.summary}</summary><RunResult report={st.run.report} /></details>}
+          {st.grow && <details open><summary>โตเอง รอบล่าสุด {when(st.grow.at)}{st.grow.live ? '' : ' (ทดลอง)'}</summary><ul className="small">{st.grow.lines.map((l, i) => <li key={i}>{l}</li>)}</ul></details>}
           {list('fill', 'เติมบิล (ทดลอง)')}
           {list('purchase', 'ยอดซื้อที่จะส่ง Meta (ทดลอง)')}
         </>
