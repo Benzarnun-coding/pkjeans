@@ -108,6 +108,8 @@ export async function receiveWebhook(req: Request, env: WebhookEnv, ctx: Executi
     // Then addresses left out while the AI was out of credit (addressRefill.ts), then the model backtest.
     .then((n) => (n ? -1 : refillStep(env as any)))
     .then((n) => (n ? null : backtestStep(env as any))).catch((err) => console.error('sweep/audit', err)));
+  // Page two's chats, read from the page (page2Poll.ts; at most every 2 minutes).
+  ctx.waitUntil(import('./page2Poll.ts').then(({ pollSecond }) => pollSecond(env)).catch((err) => console.error('page two poll', err)));
   // PK stock held from the moment a Page365 bill opens (stockPush.ts; off unless switched on, at most every 3 minutes;
   // the hourly cron is the fallback when no chat comes in).
   if (!notes.length) ctx.waitUntil(Promise.all([import('./stockPush.ts'), import('./p365fill.ts')]).then(([sp, pf]) => {

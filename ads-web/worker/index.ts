@@ -57,6 +57,7 @@ import { brief, remindText, waitingToRemind } from './grokLoop.ts';
 import { aiEnabled, askAI, botErrors, botRateText, citeKey, INSIGHT_SYSTEM, insightPrompt, transcript, type Conversation } from './chatInsights.ts';
 import { editKb, fixedBefore, kbMessage, kbModal, rewriteKb, kbPasteText, listKb, markApplied, postBot, proposeItems, repeatsText, setKbStatus, speaker, type KbItem } from './botKb.ts';
 import { checkDoc, docIdFrom, docLive, docText, loadDocSettings, saveDocSettings, serviceEmail, writeDoc } from './botKbDoc.ts';
+import { pollSecond } from './page2Poll.ts';
 import { closeCase, customerName, serviceAlerts, servicePreview } from './serviceAlert.ts';
 import { familyStats, postIdeas, postIdeasText, spendForUploadedDays } from './postIdeas.ts';
 import { dayNet, goalLastDay, goalStatus, monthDates, nextCap, type DayNet, type GoalStatus } from './goal.ts';
@@ -781,6 +782,8 @@ export default {
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    // Page two's chats, when no main-page delivery has read them lately (page2Poll.ts).
+    if (env.DEV_MOCK_META !== 'true') ctx.waitUntil(pollSecond(env).catch((err) => console.error('page two poll', err)));
     if (event.cron === COSTS_CRON) {
       ctx.waitUntil(studioImport(env).catch((err) => console.error('studio import', err)));
       ctx.waitUntil(purgeChats(env.DB).then(() => sendChatReport(env, 'yesterday')).then(() => (aiEnabled(env) ? sendChatInsights(env, 'yesterday') : null)).catch((err) => console.error('chat report', err)));
