@@ -37,8 +37,7 @@ Agreed with Benz and Max on 2026-10-15. Page365 stays the app that owns the Mess
   - `POST /api/chats/insights?scope=today|yesterday`
   - `GET /api/chats/summary`
 - AI billing:
-  - Secret `ANTHROPIC_API_KEY`, org key from Benz's Console org "Benz (เบ้น)'s Individual Org", to move to a company account later.
-  - Var `ANTHROPIC_WORKSPACE_ID` = workspace `pkjeans-ads`, with a $20/month spend limit.
+  - Secret `ANTHROPIC_API_KEY` and var `ANTHROPIC_WORKSPACE_ID` = workspace `pkjeans-ads` in Max's Console organization (moved from Benz's). The site sends both together, so change both in one Cloudflare deploy; `GET /api/ai-check` must show 200 for every model.
   - Model `CHAT_AI_MODEL`, default `claude-haiku-5-5`, with thinking disabled. Thinking used up `max_tokens` and left an empty answer.
 
 ## Answer bank for Business AI (`worker/botKb.ts`, migration 0032, page `/botkb`)
