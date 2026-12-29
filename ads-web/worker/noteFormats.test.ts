@@ -60,6 +60,15 @@ export const NOTE_FORMATS: [string, string][] = [
   ["KZ072 ไซร์M 2\ncod 749", "KZ072 M ×2 | cod 749"], // ไซร์
   ["cod249\n501//1  36", "501/1 36 | cod 249"], // doubled slash
   ["KZ-072 sz XL\ncod 419", "KZ-072 XL | cod 419"], // 19 Nov #33783: a space between "sz" and the size
+  // 26–29 Dec, page two's admins: the model once, then only the part that changes (16 of their 36 notes).
+  ["Cod649\n501/1,2,3 เอว34", "501/1 34, 501/2 34, 501/3 34 | cod 649"],
+  ["Cod599\nCk-002,003,004 เอว36", "CK-002 36, CK-003 36, CK-004 36 | cod 599"],
+  ["Cod549\nNi9-2,4,5 เอว30", "NI9-2 30, NI9-4 30, NI9-5 30 | cod 549"],
+  ["Cod299\n009-1,2 เอว32", "009-1 32, 009-2 32 | cod 299"],
+  ["Cod299\nD01,02 เอว34", "D01 34, D02 34 | cod 299"],
+  ["Cod699\nKz-070,071,072 4xl", "KZ-070 4XL, KZ-071 4XL, KZ-072 4XL | cod 699"],
+  ["Cod449\nOri-01,02,05 เอว34", "ORI-01 34, ORI-02 34, ORI-05 34 | cod 449"],
+  ["cod448\n301/1,200 34", "301/1 34, 200 34 | cod 448"], // made up: a full code after the comma stays itself
 ];
 
 /** Shop messages that must never become notes (customer details, chat). */

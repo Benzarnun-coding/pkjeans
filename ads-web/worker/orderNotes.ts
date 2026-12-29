@@ -58,6 +58,16 @@ const PAY_TAIL = String.raw`\s*(?:บาท|บ\.?|\.-)?\s*(?:k-?bank|kb|scb|ktb
 
 const BANKS = String.raw`k-?bank|kb|scb|ktb|bbl|bay|ttb|gsb|กสิกร|ไทยพาณิชย์|กรุงไทย|กรุงเทพ|กรุงศรี|ออมสิน`;
 
+/** "501/1/2,3": model + separator, colours, then comma parts of digits only. "D01,02" / "Ck-002,003": letters, digits, parts. */
+const SHORT_CODES = /(^|\s)((?:[a-z]{0,4}-?\d+[/-])|(?:[a-z]{1,4}-?))((?:\d{1,3}[/-])*\d{1,3})((?:\s?,\s?\d{1,3})+)(?=\s|$)/gim;
+/** Written out in full, only when every part is as long as the one before it and a longer one starts with 0: "301/1,200" are two codes. */
+function shortCodes(all: string, lead: string, base: string, first: string, tail: string): string {
+  const last = first.split(/[/-]/).pop()!;
+  const parts = tail.split(',').map((x) => x.trim()).filter(Boolean);
+  if (!parts.every((x) => x.length === last.length && (x.length === 1 || (x[0] === '0' && last[0] === '0')))) return all;
+  return `${lead}${base}${first} ${parts.map((x) => base + x).join(' ')}`;
+}
+
 /**
  * What admins type that means the same as the plain form (20 Oct): a bank for "โอน" ("kb 399", "kb โอน499",
  * "KB โอน 998"), and slips with the keyboard still in Thai ("หผ34" = sz34, "ทi9" = ni9, "3ตัส" = 3ตัว).
@@ -72,6 +82,8 @@ function normaliseNote(text: string | null | undefined): string {
     // 14 Nov "KZ072 ไซร์M 2", 6 Nov "501//1 36": a misspelt ไซส์, a doubled slash.
     .replace(/ไซร์|ไซต์/g, 'ไซส์')
     .replace(/\/{2,}/g, '/')
+    // 26–29 Dec "501/1,2,3", "Ck-002,003", "D01,02": the model once, then only the part that changes.
+    .replace(SHORT_CODES, shortCodes)
     // 19 Nov "KZ-072 sz XL": a space between the size word and the size.
     .replace(new RegExp(`(^|\\s)(sz|size|ไซส์|ไซซ์|เอว)\\.?[ \\t]+(?=${SIZE_SRC}(?:\\s|$))`, 'gim'), '$1$2')
     .trim();
