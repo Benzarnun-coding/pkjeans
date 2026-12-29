@@ -20,7 +20,7 @@ const SCHEMA = `${sql('0010_p365_orders.sql').replace(/ALTER TABLE ad_referrals[
   CREATE TABLE meta_capi (key TEXT PRIMARY KEY, value TEXT);
   CREATE TABLE meta_cache (key TEXT PRIMARY KEY, fetched_at TEXT, data TEXT);
   CREATE TABLE conversion_hours (date TEXT, campaign_id TEXT, hour TEXT, purchases REAL, value REAL);
-  CREATE TABLE ad_referrals (name_hash TEXT, campaign_id TEXT, at TEXT);
+  CREATE TABLE ad_referrals (psid TEXT, name_hash TEXT, campaign_id TEXT, at TEXT);
   CREATE TABLE meta_adjustments (date TEXT, campaign_id TEXT, hour TEXT, purchases REAL, value REAL, reason TEXT, created_by TEXT, created_at TEXT);
   CREATE TABLE purchase_items (upload_id TEXT, order_no TEXT, sku TEXT, qty INTEGER, store TEXT);
   CREATE TABLE purchase_uploads (id TEXT, date TEXT);
@@ -143,7 +143,7 @@ test('page two spend: read only, every day filled in, and an error instead of 0 
   assert.equal((await secondPageSpend({ ...env, META_AD_ACCOUNT_ID_2: undefined }, DAY, DAY)).rows, null);
 });
 
-test("page two's account is named only where its spend is read, and that file cannot write to Meta", () => {
+test("page two's account is named only where its spend is read (a file that cannot write to Meta) and where its rules run", () => {
   const dir = new URL('./', import.meta.url).pathname;
   const read = (f: string) => String(readFileSync(dir + f));
   const users = readdirSync(dir).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && /META_AD_ACCOUNT_ID_2/.test(read(f)));
@@ -151,7 +151,10 @@ test("page two's account is named only where its spend is read, and that file ca
   const src = read('pageSplit.ts');
   assert.equal(src.split('fetch(').length - 1, 1);
   assert.doesNotMatch(src, /method:|new MetaClient/);
-  assert.equal(read('index.ts').split('META_AD_ACCOUNT_ID_2').length - 1, 1, 'index.ts only declares it');
+  // Writes to it by themselves come only through secondRun, which is a dry run unless page two's switch is on (page2.ts).
+  const index = read('index.ts');
+  assert.equal(index.split('new MetaClient(env.META_ACCESS_TOKEN, env.META_AD_ACCOUNT_ID_2').length - 1, 1);
+  assert.match(index, /dryRun: forceDry \|\| cfg\.rules !== 'on' \|\| main\.dry_run/);
 });
 
 test('profit and sales views: main, second, both; unreadable spend is flagged, not zero', async () => {
@@ -225,10 +228,10 @@ test("page two's campaigns: Meta's purchases once, GET only, an error instead of
   const two = (v: string) => [{ action_type: 'omni_purchase', value: v }, { action_type: 'purchase', value: v }];
   body = { data: [{ date_start: DAY, campaign_id: '7', campaign_name: 'A', spend: '100', actions: two('2'), action_values: two('900') }, { date_start: DAY, campaign_id: '8', campaign_name: 'B', spend: '0' }] };
   const a = { id: '7', name: 'A', spend: 100, purchases: 2, purchase_value: 900 };
-  assert.deepEqual(await secondCampaigns(env, DAY, DAY), { rows: [{ ...a, active: null, daily_budget: null }], error: null, status_error: 'no status' }, 'figures still come when on/off cannot be read');
+  assert.deepEqual(await secondCampaigns(env, DAY, DAY), { rows: [{ ...a, active: null, daily_budget: null, own_budget: false }], error: null, status_error: 'no status' }, 'figures still come when on/off cannot be read');
   // B is on without spend (its own budget), C's budget sits on its ad sets, A spent but is off now.
   live = { data: [{ id: '8', name: 'B', daily_budget: '5000' }, { id: '9', name: 'C', adsets: { data: [{ effective_status: 'ACTIVE', daily_budget: '7000' }, { effective_status: 'PAUSED', daily_budget: '9000' }] } }] };
   const none = { spend: 0, purchases: 0, purchase_value: 0, active: true };
-  assert.deepEqual(await secondCampaigns(env, DAY, DAY), { rows: [{ id: '8', name: 'B', ...none, daily_budget: 50 }, { id: '9', name: 'C', ...none, daily_budget: 70 }, { ...a, active: false, daily_budget: null }], error: null });
+  assert.deepEqual(await secondCampaigns(env, DAY, DAY), { rows: [{ id: '8', name: 'B', ...none, daily_budget: 50, own_budget: true }, { id: '9', name: 'C', ...none, daily_budget: 70, own_budget: false }, { ...a, active: false, daily_budget: null, own_budget: false }], error: null });
   assert.ok(methods.every((m) => m === undefined || m === 'GET'));
 });

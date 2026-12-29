@@ -3,6 +3,7 @@ import { useUi } from './ui.tsx';
 import { api, type CostTier, type Settings, type WebhookStatus } from './api.ts';
 import { when } from './fmt.ts';
 import { MetaPurchasesCard } from './MetaPurchases.tsx';
+import { Page2Card } from './Page2Card.tsx';
 
 export function SettingsPage({ costsLoaded, campaignNames, onSaved }: { costsLoaded: number; campaignNames: string[]; onSaved: () => void }) {
   const { confirm } = useUi();
@@ -107,6 +108,7 @@ export function SettingsPage({ costsLoaded, campaignNames, onSaved }: { costsLoa
       <ConversionHoursCard />
 
       <WebhookCard />
+      <Page2Card />
       <AutopilotCard />
       <OpenAiKeyCard />
       <MetaPurchasesCard />

@@ -169,7 +169,7 @@ paid bills, ฿118,431 (15–22 Dec: 104, ฿59,362). Now, each morning after th
 ## Which page a bill came from (Benz 2026-12-23)
 
 The fetch also records main / unknown and who opened the bill (`p365_order_pages`). With the split on, only main-page bills are
-credited to ads, and a bill marked as page two or unknown is never sent to Meta (`notMainPage`). `docs/backoffice.md`, "Two Facebook pages".
+credited to the main page's ads (page two's to its own), and a bill marked as page two or unknown is never sent to Meta (`notMainPage`). `docs/backoffice.md`, "Two Facebook pages".
 
 ## ⛔ขาดตำบล / ⛔ขาดอำเภอ (Benz 21 Dec, from Max)
 

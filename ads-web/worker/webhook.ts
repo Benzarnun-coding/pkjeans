@@ -15,6 +15,7 @@ import { looksLikeNote, parseOrderNote, saveNotes, type StoredNote } from './ord
 import { hashName } from './p365.ts';
 import { extractChats, saveChats } from './chatLog.ts';
 import { customerName, serviceAlerts } from './serviceAlert.ts';
+import { isSecondPsid, markSecond, page2Id, secondCustomers, secondPsidsOf } from './page2.ts';
 
 export interface WebhookEnv {
   DB: D1Database;
@@ -25,6 +26,8 @@ export interface WebhookEnv {
   META_API_VERSION?: string;
   /** The shop's page (PkJeans); the same id the Page365 fill and Meta purchases use. */
   P365_PAGE_ID?: string;
+  /** Page two (Stm Shop), page2.ts */
+  META_PAGE_ID_2?: string;
 }
 
 // standby: when another app (e.g. the chat tool) owns the thread, Meta delivers the same events there instead.
@@ -65,6 +68,13 @@ export async function receiveWebhook(req: Request, env: WebhookEnv, ctx: Executi
     return new Response('not json', { status: 400 });
   }
   if (body.object !== 'page') return new Response('ignored', { status: 200 });
+
+  // Page two's customers are written down before anything acts on the delivery: every later step asks whose they are, and
+  // unmarked they would get the main page's bills and Meta purchases. Not saved = Meta is asked to deliver again.
+  const second = secondCustomers(body.entry ?? [], page2Id(env));
+  if (second.length) {
+    try { await markSecond(env.DB, second); } catch (err) { console.error('page two', err); return new Response('try again', { status: 503 }); }
+  }
 
   const rows = extractReferrals(body.entry ?? []);
   const notes = extractOrderNotes(body.entry ?? []);
@@ -245,8 +255,12 @@ export async function nameHashes(env: WebhookEnv, psids: string[], maxRequests =
   if (!psids.length || !env.META_WEBHOOK_VERIFY_TOKEN) return out;
   const pg = await pageOf(env).catch(() => null);
   if (!pg) return out;
+  // Page two's customers are only known to page two's own token.
+  const second = await secondPsidsOf(env.DB, psids);
+  const pg2 = second.size ? await pageOf(env, page2Id(env)).catch(() => null) : null;
   for (const psid of psids.slice(0, Math.floor(maxRequests / 2))) {
-    const h = await hashName(await customerName(env, psid, pg).catch(() => null), env.META_WEBHOOK_VERIFY_TOKEN);
+    if (second.has(psid) && !pg2) continue;
+    const h = await hashName(await customerName(env, psid, second.has(psid) ? pg2 : pg).catch(() => null), env.META_WEBHOOK_VERIFY_TOKEN);
     if (h) out.set(psid, h);
   }
   if (psids.length > maxRequests / 2) console.warn('name lookups capped', psids.length);
@@ -356,15 +370,34 @@ export function pickPage(pages: { id?: string; name?: string; access_token?: str
   return p?.id && p.access_token ? { id: String(p.id), name: p.name ?? '', token: p.access_token } : null;
 }
 
-export async function pageOf(env: WebhookEnv): Promise<{ id: string; name: string; token: string } | null> {
+/** The page this customer chats with. */
+export const pageFor = async (env: WebhookEnv, psid: string) => pageOf(env, (await isSecondPsid(env.DB, psid)) ? page2Id(env) : undefined);
+
+/** Asks page two to send its chats to the app (the app's own subscription is the main page's, already there). */
+export async function connectSecond(env: WebhookEnv): Promise<unknown> {
+  const pg = await pageOf(env, page2Id(env));
+  if (!pg) throw new Error('โทเค็นนี้ไม่เห็นเพจสอง');
+  return graph(env, `${pg.id}/subscribed_apps`, { access_token: pg.token, subscribed_fields: SUBSCRIBED_FIELDS }, 'POST');
+}
+
+/** Is page two sending its chats to the app? null = the token doesn't see the page. */
+export async function secondConnected(env: WebhookEnv): Promise<boolean | null> {
+  const pg = await pageOf(env, page2Id(env));
+  if (!pg) return null;
+  const apps: any = await graph(env, `${pg.id}/subscribed_apps`, { access_token: pg.token, fields: 'id,subscribed_fields' });
+  const mine = (apps.data ?? []).find((a: any) => String(a.id) === env.META_APP_ID);
+  return !!mine && (mine.subscribed_fields ?? []).includes('message_echoes');
+}
+
+export async function pageOf(env: WebhookEnv, pageId = env.P365_PAGE_ID ?? SHOP_PAGE_ID): Promise<{ id: string; name: string; token: string } | null> {
   if (!env.META_ACCESS_TOKEN) return null;
   const res: any = await graph(env, 'me/accounts', { access_token: env.META_ACCESS_TOKEN, fields: 'id,name,access_token', limit: '100' });
-  return pickPage(res.data ?? [], env.P365_PAGE_ID ?? SHOP_PAGE_ID);
+  return pickPage(res.data ?? [], pageId);
 }
 
 /** A text message from the page to a customer (Messenger Send API, within the 24-hour reply window). */
 export async function sendPageMessage(env: WebhookEnv, psid: string, text: string): Promise<string | null> {
-  const pg = await pageOf(env);
+  const pg = await pageFor(env, psid);
   if (!pg) throw new Error('ไม่เห็นเพจ (โทเค็น)');
   const r: any = await graph(env, `${pg.id}/messages`, { access_token: pg.token, recipient: JSON.stringify({ id: psid }), messaging_type: 'RESPONSE', message: JSON.stringify({ text }) }, 'POST');
   return r?.message_id ?? null;

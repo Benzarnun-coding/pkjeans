@@ -143,13 +143,18 @@ try {
     await page.click('.page-switch button:has-text("รวม")');
     await visible('h2:has-text("เทียบสองเพจ")');
     // Page two's account isn't mocked in the Worker: answer its one read here to see on/off, budget and the Meta label.
-    const row = (id, name, spend, active, daily_budget) => ({ id, name, spend, purchases: 1, purchase_value: 299, active, daily_budget });
+    const row = (id, name, spend, active, daily_budget) => ({ id, name, spend, purchases: 1, purchase_value: 299, active, daily_budget, own_budget: daily_budget !== null, stage_id: null });
     await page.route('**/api/page-two?*', (r) => r.fulfill({ json: { on: true, since: '2026-12-15', from: '2026-12-29', to: '2026-12-29', error: null, status_error: null, campaigns: [row('1', 'P2 on', 20, true, 50), row('2', 'P2 off', 30, false, null)] } }));
     await page.reload();
     await visible('.meta-line:has-text("เพจสอง 1")');
     await page.click('.page-switch button:has-text("เพจสอง")');
     await visible('h2:has-text("แคมเปญเพจสอง เปิดอยู่ 1 ตัว")');
-    await visible('tr:has-text("P2 on"):has-text("เปิดอยู่"):has-text("50")');
+    await visible('tr:has-text("P2 on"):has-text("เปิดอยู่") .budget-field input[value="50"]');
+    // A stage picked for a page-two campaign is saved (the board's own read is answered above, so look at the request).
+    const pick = page.waitForResponse((r) => r.url().includes('/api/bulk/stage'));
+    await page.selectOption('tr:has-text("P2 on") select', { index: 1 });
+    await page.click('.dialog-actions button:has-text("ย้าย")');
+    if (!(await pick).ok()) throw new Error('stage not saved');
     await visible('tr:has-text("P2 off"):has-text("หยุดอยู่")');
     await page.click('[aria-label="ช่วงเวลา"] button:has-text("วันนี้")');
     await visible('.meta-count:has-text("Meta นับ")');
@@ -167,6 +172,20 @@ try {
     await page.unroute('**/api/today-bills');
     await page.unroute('**/api/page-two?*');
     await page.click('.page-switch button:has-text("รวม")');
+  });
+
+  await step('เพจสองทำงานเอง: every part starts at ทดลอง; purchases cannot go live without a dataset', async () => {
+    await page.goto(`${base}/#settings`);
+    const card = page.locator('section.card:has(h2:has-text("เพจสอง (Stm Shop) ทำงานเอง"))');
+    await card.locator('.segmented').first().waitFor();
+    if (await card.locator('.segmented button.on:has-text("ทดลอง")').count() !== 3) throw new Error('a part does not start at ทดลอง');
+    await card.locator('[aria-label="กฎแอด"] button:has-text("ปิด")').click();
+    await card.locator('[aria-label="กฎแอด"] button.on:has-text("ปิด")').waitFor();
+    await card.locator('[aria-label="ส่งยอดซื้อให้ Meta"] button:has-text("ทำจริง")').click();
+    await page.click('.dialog-actions button:has-text("เปิดทำจริง")');
+    await visible('.toast:has-text("Dataset")');
+    if (await card.locator('[aria-label="ส่งยอดซื้อให้ Meta"] button.on:has-text("ทดลอง")').count() !== 1) throw new Error('purchases went on without a dataset');
+    if (process.env.E2E_SHOTS) await card.screenshot({ path: `${process.env.E2E_SHOTS}/page2.png` });
   });
 
   await step('the manual PDF is served', async () => {

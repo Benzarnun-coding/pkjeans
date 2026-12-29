@@ -179,7 +179,7 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
 - A bill is **second** when staff wrote page two's sign on it: `P2` or `STM` as its own word in any text of the bill (`signOf`; in practice
   the customer's channel `customer_origin` = "P2STM Shop", or STM in the name;
   not products, addresses or links; Benz 2026-12-25) or a person says so; else **main** when Page365 has a Messenger customer on it
-  (`customer_fbid`; only the main page is connected), otherwise **unknown**. An empty `name_hash`, or who opened the bill, proves nothing.
+  (`customer_fbid`; only the main page is connected to Page365), otherwise **unknown**. An empty `name_hash`, or who opened the bill, proves nothing.
 - Stored in `p365_order_pages`, apart from `p365_orders`: a re-fetch or a new file never touches `manual_page`. Key = number + day.
 - Switch: `meta_capi` `page_split`, owner only, button at the bottom of `/catalog/sales`; ships off (off = every bill is main,
   as before). Counts from 15 Dec 2026. Turning it either way credits every day since then again.
@@ -188,7 +188,7 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
   overview cards, goal card, daily sales (rows `page-second` / `page-unknown`), profit page and the Discord numbers. Don't show a main-only total.
   An unknown bill lowers a day's credited share (the rules' 80% check); page two's bills don't.
 - Overview `/`: switch เพจหลัก / เพจสอง / รวม (remembered per browser). A page's board = its bills less its own ad account
-  (`pageTotals`); รวม adds a table of both and the goal. Page two's campaigns: `GET /api/page-two`, to look at only:
+  (`pageTotals`); รวม adds a table of both and the goal. Page two's campaigns: `GET /api/page-two`, with on/off, budget (when it sits on the campaign) and stage:
   the ones switched on now (with budget a day, also when they spent nothing) and the ones that spent in the range. A range without
   Page365 bills says its orders and sales are Meta's count.
 - Today on the overview: orders and sales per page from today's bills, read live from Page365 (`worker/todayBills.ts`,
@@ -196,10 +196,31 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
 - Signs on bills already in the books, or written after the fetch: "อ่าน P2/STM ใหม่" at the bottom of `/catalog/sales`
   (`POST /api/page-split/signs {page, apply}`, one list page a call; without `apply` a dry run).
 - Page two's spend: `secondPageSpend`, one GET at account level, daily rows checked against the total; unreadable =
-  red warning and `null`, never 0. That account is never written to (a test holds this).
+  red warning and `null`, never 0. That file never writes to the account; the rules do, once switched on (below).
 - `/catalog/profit` and `/catalog/sales`: เพจหลัก / เพจสอง / รวม (marketplaces only under รวม) and the unknown count.
 - Days uploaded as a file: `fillPages` reads each bill's page from Page365, a step per morning tick (or `POST /api/page-split/fill`).
 - Bills filled in after the 08:00 fetch used to be missing (many of page two's): `docs/orders.md`, "Bills filled in after their day was read".
+
+## Page two works by itself (Benz 2026-12-29; `worker/page2.ts`, `worker/page2Bill.ts`, migration 0089)
+
+Settings card "เพจสอง (Stm Shop) ทำงานเอง", three parts, each ปิด / ทดลอง / ทำจริง (owner only; `meta_capi` `page2`). All ship on
+ทดลอง: worked out and shown, nothing written to Meta or Page365.
+
+- **Whose chat:** `second_psids`, written by the webhook before anything else is done with a delivery (page entry id = `META_PAGE_ID_2`).
+  Every step that acts on a customer asks it. The chat numbers, answer bank and AI shadow notes are the main page's only.
+  "เชื่อมแชท" subscribes page two to the app; until then no note of page two arrives.
+- **กฎแอด:** after each main run the same stage rules run on PKjeans2 (`secondRun` in index.ts, trigger `page2:…`), with real sales from
+  page two's bills credited to its ads (`conversion_hours2`, its own referrals), its own total cap (default 2,000/day, only stops
+  increases) and the shared guardrails. Unstaged campaigns go to ทดลอง in our database even on a trial run, or no rule would
+  look at them. No winner copies (`dup`), no cap raise, no Discord questions for page two; a live run posts to Discord, a trial one doesn't.
+  "ลองรันกฎตอนนี้" = `POST /api/page2/dry-run`.
+- **เติมบิล:** page two is not connected to Page365. The chat, photos and Facebook name are read from the page (Meta); the bill is opened
+  without a chat (`POST orders/offline.json`, the orders page's "เปิดบิล" button), named `P2-<Facebook name>`, then items, then address.
+  The name stays (no PK-1234 prefix; ⛔ still goes in front). Before opening: the bill of this note, of the customer's last note, or one
+  an admin opened under the same name is used instead. The bill stays a draft: Page365 has no chat to send it to.
+  On = notes typed after the switch. Trial results: `page2_dry`.
+- **ส่งยอดซื้อ:** the note's sale to Meta as page two's, to page two's own dataset (refuses to go on without one, or with the main page's).
+  Admins must stop tagging sales in page two's inbox first: both together count twice, and Meta can't delete a purchase.
 
 ## Stock `/catalog/stock` (Benz 2026-10-15; replaces the "Stock BB" sheet)
 

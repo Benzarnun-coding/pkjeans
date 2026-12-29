@@ -26,15 +26,20 @@ export function windowDates(window: Window, now = Date.now()): string[] {
   return out;
 }
 
-export async function saveConversionDay(db: D1Database, date: string, rows: HourlyConversion[]): Promise<void> {
+/** Page two's ad account has its own tables (page2.ts): a day is always replaced whole. */
+export type HoursOf = 'main' | 'second';
+const suffix = (of: HoursOf) => (of === 'second' ? '2' : '');
+
+export async function saveConversionDay(db: D1Database, date: string, rows: HourlyConversion[], of: HoursOf = 'main'): Promise<void> {
+  const t = suffix(of);
   await db.batch([
-    db.prepare('DELETE FROM conversion_hours WHERE date = ?').bind(date),
+    db.prepare(`DELETE FROM conversion_hours${t} WHERE date = ?`).bind(date),
     db.prepare(
-      `INSERT INTO conversion_hours (date, campaign_id, hour, purchases, value)
+      `INSERT INTO conversion_hours${t} (date, campaign_id, hour, purchases, value)
        SELECT ?1, value ->> '$.campaign_id', value ->> '$.hour', value ->> '$.purchases', value ->> '$.purchase_value' FROM json_each(?2)
        WHERE true ON CONFLICT(date, campaign_id, hour) DO UPDATE SET purchases = excluded.purchases, value = excluded.value`,
     ).bind(date, JSON.stringify(rows)),
-    db.prepare('INSERT INTO conversion_days (date, fetched_at) VALUES (?, ?) ON CONFLICT(date) DO UPDATE SET fetched_at = excluded.fetched_at').bind(date, new Date().toISOString()),
+    db.prepare(`INSERT INTO conversion_days${t} (date, fetched_at) VALUES (?, ?) ON CONFLICT(date) DO UPDATE SET fetched_at = excluded.fetched_at`).bind(date, new Date().toISOString()),
   ]);
 }
 
@@ -65,21 +70,22 @@ export async function loadConversionHours(db: D1Database, dates: string[]): Prom
  * Refreshes recent days (late tags) and fills older missing days, a few per call to stay inside the free plan's
  * outbound-request budget (each day is 1–3 Meta pages).
  */
-export async function syncConversionHours(db: D1Database, meta: MetaLike, opts: { recent?: number; backfill?: number; keepDays?: number } = {}): Promise<{ fetched: string[]; missing: number; errors: string[] }> {
+export async function syncConversionHours(db: D1Database, meta: MetaLike, opts: { recent?: number; backfill?: number; keepDays?: number; of?: HoursOf } = {}): Promise<{ fetched: string[]; missing: number; errors: string[] }> {
+  const of = opts.of ?? 'main', t = suffix(of);
   const recent = opts.recent ?? 3, backfill = opts.backfill ?? 5, keep = opts.keepDays ?? 30;
   const wanted = Array.from({ length: keep }, (_, i) => bkkDate(i + 1));
-  const { results } = await db.prepare('SELECT date FROM conversion_days WHERE date IN (SELECT value FROM json_each(?))').bind(JSON.stringify(wanted)).all<{ date: string }>();
+  const { results } = await db.prepare(`SELECT date FROM conversion_days${t} WHERE date IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(wanted)).all<{ date: string }>();
   const have = new Set(results.map((r) => r.date));
   // Days locked on purpose keep the hours they have (e.g. 13–14 Oct 2026: stored before duplicate purchases reached Meta).
-  const locked = await lockedHourDays(db);
+  const locked = of === 'main' ? await lockedHourDays(db) : new Set<string>();
   const todo = [...new Set([...wanted.slice(0, recent), ...wanted.filter((d) => !have.has(d)).slice(0, backfill)])].filter((d) => !(have.has(d) && locked.has(d)));
   const fetched: string[] = [], errors: string[] = [];
   for (const date of todo) {
-    try { await saveConversionDay(db, date, await meta.hourlyConversions(date)); fetched.push(date); }
+    try { await saveConversionDay(db, date, await meta.hourlyConversions(date), of); fetched.push(date); }
     catch (err: any) { errors.push(`${date}: ${err?.message ?? err}`); break; } // rate limited: stop, try next run
   }
   const missing = wanted.filter((d) => !have.has(d) && !fetched.includes(d)).length;
-  await db.prepare('DELETE FROM conversion_hours WHERE date < ?').bind(bkkDate(keep + 5)).run();
+  await db.prepare(`DELETE FROM conversion_hours${t} WHERE date < ?`).bind(bkkDate(keep + 5)).run();
   return { fetched, missing, errors };
 }
 

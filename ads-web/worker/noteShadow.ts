@@ -187,8 +187,8 @@ export async function shadowStep(env: ShadowEnv, opts: { force?: boolean; n?: nu
   const n = opts.n ?? SHADOW_PER_STEP;
   const recent = new Date(now.getTime() - 2 * 3_600_000).toISOString();
   const since = new Date(now.getTime() - BACKFILL_DAYS * 86_400_000).toISOString();
-  const live = (await env.DB.prepare(`SELECT mid, psid, at, text FROM order_notes o WHERE at >= ? AND NOT EXISTS (SELECT 1 FROM note_shadow s WHERE s.mid = o.mid) ORDER BY at DESC LIMIT ?`).bind(recent, n).all<NoteRow>()).results;
-  const back = live.length >= n ? [] : (await env.DB.prepare(`SELECT mid, psid, at, text FROM order_notes o WHERE at >= ? AND at < ? AND NOT EXISTS (SELECT 1 FROM note_shadow s WHERE s.mid = o.mid) ORDER BY at DESC LIMIT ?`).bind(since, recent, n - live.length).all<NoteRow>()).results;
+  const live = (await env.DB.prepare(`SELECT mid, psid, at, text FROM order_notes o WHERE at >= ? AND psid NOT IN (SELECT psid FROM second_psids) AND NOT EXISTS (SELECT 1 FROM note_shadow s WHERE s.mid = o.mid) ORDER BY at DESC LIMIT ?`).bind(recent, n).all<NoteRow>()).results;
+  const back = live.length >= n ? [] : (await env.DB.prepare(`SELECT mid, psid, at, text FROM order_notes o WHERE at >= ? AND at < ? AND psid NOT IN (SELECT psid FROM second_psids) AND NOT EXISTS (SELECT 1 FROM note_shadow s WHERE s.mid = o.mid) ORDER BY at DESC LIMIT ?`).bind(since, recent, n - live.length).all<NoteRow>()).results;
   let done = 0, ok = 0;
   const shop = live.length || back.length ? await shopContext(env.DB, (live[0] ?? back[0]).at) : undefined;
   for (const [row, kind] of [...live.map((r) => [r, 'live'] as const), ...back.map((r) => [r, 'backfill'] as const)]) {
@@ -209,7 +209,7 @@ export interface ShadowStats {
 export async function shadowStats(db: D1Database): Promise<ShadowStats> {
   const days = (await db.prepare(`SELECT substr(datetime(note_at, '+7 hours'), 1, 10) day, count(*) n, sum(all_ok) "all", sum(items_ok) items, sum(total_ok) total, sum(pay_ok) pay, round(sum(coalesce(usd,0)), 4) usd FROM note_shadow GROUP BY day ORDER BY day DESC LIMIT 31`).all<ShadowStats['days'][number]>()).results;
   const misses = (await db.prepare(`SELECT note_at, admin_text, ai_text, why, items_ok, total_ok, pay_ok FROM note_shadow WHERE all_ok = 0 ORDER BY note_at DESC LIMIT 40`).all<ShadowStats['misses'][number]>()).results;
-  const left = (await db.prepare(`SELECT count(*) n FROM order_notes o WHERE at >= datetime('now', '-${BACKFILL_DAYS} days') AND NOT EXISTS (SELECT 1 FROM note_shadow s WHERE s.mid = o.mid)`).first<{ n: number }>())?.n ?? 0;
+  const left = (await db.prepare(`SELECT count(*) n FROM order_notes o WHERE at >= datetime('now', '-${BACKFILL_DAYS} days') AND psid NOT IN (SELECT psid FROM second_psids) AND NOT EXISTS (SELECT 1 FROM note_shadow s WHERE s.mid = o.mid)`).first<{ n: number }>())?.n ?? 0;
   return { days, misses, left, readiness: await readiness(db) };
 }
 

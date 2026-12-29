@@ -4,6 +4,7 @@
 // Meta. The day enters the books through the morning fetch as before (p365Fetch.ts).
 
 import { countsAsSale, type DetailOrder } from './p365Fetch.ts';
+import { secondPsidsOf } from './page2.ts';
 import { pageOfBill, type ShopPage } from './pageSplit.ts';
 
 const FRESH_MS = 5 * 60_000;
@@ -55,12 +56,13 @@ export async function todayBills(db: D1Database, get: Get, now = Date.now()): Pr
     const now_ = todo.slice(0, BUDGET);
     next.left = todo.slice(BUDGET).filter((o) => next.bills[o.id]?.page !== 'unknown').length;
     for (let i = 0; i < now_.length; i += AT_ONCE) {
-      await Promise.all(now_.slice(i, i + AT_ONCE).map(async (o) => {
-        const d = await get<DetailOrder>(`orders/${o.id}.json`);
+      const read = await Promise.all(now_.slice(i, i + AT_ONCE).map(async (o) => ({ o, d: await get<DetailOrder>(`orders/${o.id}.json`) })));
+      const second = await secondPsidsOf(db, read.map(({ d }) => d.customer_fbid));
+      for (const { o, d } of read) {
         const total = Number(d.total) || 0;
         // 0 baht = an exchange slip, not a sale (as in the morning fetch).
-        next.bills[o.id] = { sig: `${o.stage}|${o.total ?? ''}`, page: countsAsSale(d) && total > 0 ? pageOfBill(d) : null, total };
-      }));
+        next.bills[o.id] = { sig: `${o.stage}|${o.total ?? ''}`, page: countsAsSale(d) && total > 0 ? pageOfBill(d, second) : null, total };
+      }
     }
     const at = new Date(now).toISOString();
     await db.prepare('INSERT INTO meta_cache (key, fetched_at, data) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET fetched_at = excluded.fetched_at, data = excluded.data').bind(key, at, JSON.stringify(next)).run();

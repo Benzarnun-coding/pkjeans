@@ -75,13 +75,18 @@ export type WebRunReport = RunReport & {
   moves: (MoveDecision & { applied?: boolean })[];
 };
 
-export async function runAutomation(env: RunEnv, meta: MetaLike, opts: { trigger: string; dryRun?: boolean }): Promise<WebRunReport> {
+/** A run on page two's ad account: `account` replaces the main one, `max_total` is its own cap a day. */
+export interface SecondRun { account: string; max_total: number }
+
+export async function runAutomation(env: RunEnv, meta: MetaLike, opts: { trigger: string; dryRun?: boolean; second?: SecondRun }): Promise<WebRunReport> {
   const settings = await loadSettings(env.DB);
+  // Page two: same rules, its own total budget cap (page2.ts).
+  if (opts.second) settings.guardrails = { ...settings.guardrails, max_total_daily_budget: opts.second.max_total };
   const now = new Date();
   const dryRun = opts.dryRun ?? settings.dry_run;
   const report: WebRunReport = {
     run_at: now.toISOString(),
-    account_id: env.META_AD_ACCOUNT_ID,
+    account_id: opts.second?.account ?? env.META_AD_ACCOUNT_ID,
     dry_run: dryRun,
     entities_evaluated: 0,
     decisions: [],
@@ -100,9 +105,9 @@ export async function runAutomation(env: RunEnv, meta: MetaLike, opts: { trigger
   try {
     const [entities, state] = await Promise.all([meta.listEntities(), loadState(env.DB)]);
     // A running campaign nobody put in a group starts in "experiment", so no ad sits outside the formula (Benz 2026-11-12).
-    const fresh = await stageUnassigned(env.DB, entities, !dryRun, now).catch(() => []);
-    if (fresh.length) report.notes.push(`${dryRun ? 'จะจัด' : 'จัด'}เข้ากลุ่มทดลองอัตโนมัติ ${fresh.length} แคมเปญที่ยังไม่มีกลุ่ม: ${fresh.map((f) => f.name).slice(0, 5).join(' · ')}${fresh.length > 5 ? ' …' : ''}`);
-    const { plan, evaluated, breakevens } = await planRun(env.DB, entities, (level, window) => meta.insights(level, window), state, now, (w) => meta.dailyCampaignInsights(w));
+    const fresh = await stageUnassigned(env.DB, entities, !dryRun || !!opts.second, now).catch(() => []);
+    if (fresh.length) report.notes.push(`${dryRun && !opts.second ? 'จะจัด' : 'จัด'}เข้ากลุ่มทดลองอัตโนมัติ ${fresh.length} แคมเปญที่ยังไม่มีกลุ่ม: ${fresh.map((f) => f.name).slice(0, 5).join(' · ')}${fresh.length > 5 ? ' …' : ''}`);
+    const { plan, evaluated, breakevens } = await planRun(env.DB, entities, (level, window) => meta.insights(level, window), state, now, (w) => meta.dailyCampaignInsights(w), undefined, opts.second ? 'second' : 'main');
     report.entities_evaluated = evaluated;
     report.totals.daily_budget_before = sumBudget(entities);
     report.notes.push(...plan.notes);
@@ -119,7 +124,7 @@ export async function runAutomation(env: RunEnv, meta: MetaLike, opts: { trigger
     if (brakeMode !== 'off' && entities.some((e) => e.level === 'campaign' && e.status === 'ACTIVE' && (e.daily_budget ?? 0) > max)) {
       const y = await meta.insights('campaign', 'yesterday');
       for (const e of entities) if (e.level === 'campaign') e.metrics.yesterday = y.get(e.id) ?? zeroMetrics();
-      const src = await applyActual(env.DB, entities, ['yesterday'], (w) => meta.dailyCampaignInsights(w), now);
+      const src = await applyActual(env.DB, entities, ['yesterday'], (w) => meta.dailyCampaignInsights(w), now, opts.second ? 'second' : 'main');
       brakes = yesterdayBrakes(entities, max, be);
       for (const b of brakes) {
         for (const d of plan.decisions) if (d.entity.id === b.entity.id && !d.skipped_reason) d.skipped_reason = 'เบรกเมื่อวานพัง';
@@ -135,7 +140,9 @@ export async function runAutomation(env: RunEnv, meta: MetaLike, opts: { trigger
     // ถามเอง"); guardrails.ask_before_stop = true brings the Discord question back. Copies (dup) are still offered.
     const ask = settings.guardrails.ask_before_stop === true;
     const proposals: Proposal[] = [];
-    if (!dryRun && approvalsEnabled(env)) {
+    // Discord questions are the main page's: page two never opens one (nor closes the main page's open ones).
+    if (opts.second && ask) for (const d of plan.decisions) if (!d.skipped_reason && d.action.type === 'pause') d.skipped_reason = 'ตั้งให้ถามก่อนหยุด — เพจสองยังไม่มีคำถามใน Discord';
+    if (!dryRun && !opts.second && approvalsEnabled(env)) {
       await expireOld(env, report.run_at).catch(() => null);
       const asked = await recentlyAsked(env.DB, new Date(now.getTime() - 3 * 86_400_000).toISOString()).catch(() => new Set<string>());
       const hold = (kind: Proposal['kind'], id: string, name: string, rule: string, planText: string, detail: object) => {
@@ -216,10 +223,12 @@ export async function runAutomation(env: RunEnv, meta: MetaLike, opts: { trigger
     ...report.moves.filter((m) => !m.skipped_reason).map((m) => `↪ ${m.plan}`),
     ...report.notes.map((n) => `ℹ️ ${n}`),
   ].join('\n');
+  // Page two's dry run is read on the settings page, not posted.
+  if (opts.second && dryRun) return report;
   await pushLine(text, env.LINE_CHANNEL_ACCESS_TOKEN, env.LINE_TO).catch(() => false);
-  await pushDiscord(discordRunText(report, dryRun, opts.trigger), env.DISCORD_WEBHOOK_URL).catch(() => false);
+  await pushDiscord((opts.second ? '**เพจสอง (Stm Shop)** ' : '') + discordRunText(report, dryRun, opts.trigger.replace(/^page2:/, '')), env.DISCORD_WEBHOOK_URL).catch(() => false);
   // Questions go out after the summary, each with its own buttons.
-  if (!dryRun && approvalsEnabled(env)) {
+  if (!dryRun && !opts.second && approvalsEnabled(env)) {
     const { results } = await env.DB.prepare(`SELECT * FROM proposals WHERE status = 'pending' AND created_at = ? AND message_id IS NULL`).bind(report.run_at).all<Proposal>().catch(() => ({ results: [] as Proposal[] }));
     for (const p of results) {
       const id = await postProposal(env, p).catch(() => null);
@@ -238,6 +247,8 @@ export async function planRun(
   daily?: (window: Window) => Promise<CampaignDayRow[]>,
   /** Overrides Settings' guardrails.breakeven_source (the preview tries 'orders' before Benz switches it on) */
   breakevenSource?: BreakevenSource,
+  /** Whose orders count as these campaigns' real sales */
+  of: 'main' | 'second' = 'main',
 ): Promise<{ plan: Plan; evaluated: number; breakevens: Map<string, CampaignBreakeven> | null }> {
   const [sections, stages, campaignSettings, costs, settings] = await Promise.all([loadSections(db), loadStages(db), loadCampaignSettings(db), loadCosts(db), loadSettings(db)]);
   const sectionOf = sectionMap(entities, sections, campaignSettings);
@@ -248,11 +259,11 @@ export async function planRun(
     for (const e of entities) if (e.level === level) e.metrics[w] = results[i].get(e.id) ?? zeroMetrics();
   });
   // Uploaded Page365 days replace Meta's admin-tagged purchases (campaign level).
-  const actualNotes = daily ? await applyActual(db, entities, [...(neededWindowsOf(calls, 'campaign'))], daily, now) : [];
+  const actualNotes = daily ? await applyActual(db, entities, [...(neededWindowsOf(calls, 'campaign'))], daily, now, of) : [];
   const evaluated = entities.filter((e) => groups.some((g) => g.campaignIds.has(e.campaign_id))).length;
   const shop = await shopBreakeven(db, settings, now);
   const breakevens = (breakevenSource ?? settings.guardrails.breakeven_source ?? 'catalog') === 'orders'
-    ? campaignBreakevens(entities.filter((e) => e.level === 'campaign'), sections, sectionOf, (await loadOrders(db, breakevenDates(now)).catch(() => [])).filter(isMain), costs, codOf(settings), settings.order_fees, shop)
+    ? campaignBreakevens(entities.filter((e) => e.level === 'campaign'), sections, sectionOf, (await loadOrders(db, breakevenDates(now), of).catch(() => [])).filter((o) => (o.page ?? 'main') === of), costs, codOf(settings), settings.order_fees, shop)
     : null;
   const plan = planDecisions(groups, entities, sectionOf, costs, campaignSettings, stages, state, now, codOf(settings), shop, settings.guardrails.max_daily_budget, breakevens ?? undefined);
   plan.notes.unshift(...actualNotes);

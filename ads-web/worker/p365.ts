@@ -317,7 +317,8 @@ export async function updateCredits(db: D1Database, orders: StoredOrder[]): Prom
     WHERE p365_orders.order_no = j.order_no`).bind(JSON.stringify(orders.map((o) => ({ order_no: o.order_no, campaign_id: o.campaign_id, match: o.match })))).run();
 }
 
-export async function loadOrders(db: D1Database, dates: string[]): Promise<StoredOrder[]> {
+/** `of`: whose ads the orders are credited to in the result; the other page's come without a campaign. */
+export async function loadOrders(db: D1Database, dates: string[], of: 'main' | 'second' = 'main'): Promise<StoredOrder[]> {
   if (!dates.length) return [];
   const [split, { results }] = await Promise.all([
     loadSplit(db),
@@ -325,8 +326,8 @@ export async function loadOrders(db: D1Database, dates: string[]): Promise<Store
   ]);
   return results.map(({ auto_page, manual_page, ...r }) => {
     const page = effectivePage(split, r.date, { auto_page, manual_page });
-    // A bill of another page is never a main-page ad's sale, even before the day is credited again.
-    return { ...r, ...(page === 'main' ? {} : { campaign_id: null, match: 'none' }), page, items: JSON.parse(r.items || '[]') as OrderItem[] };
+    // A bill of another page is never this page's ads' sale, even before the day is credited again.
+    return { ...r, ...(page === of ? {} : { campaign_id: null, match: 'none' }), page, items: JSON.parse(r.items || '[]') as OrderItem[] };
   });
 }
 
@@ -337,13 +338,15 @@ export async function loadUploads(db: D1Database, dates: string[]): Promise<Map<
 }
 
 /** Re-credits every order of the given dates against Meta's hourly purchases and the ad chats. */
-export async function recreditDates(db: D1Database, dates: string[]): Promise<Record<string, ReturnType<typeof creditOrders>>> {
+export async function recreditDates(db: D1Database, dates: string[], only?: 'second'): Promise<Record<string, ReturnType<typeof creditOrders>>> {
   const out: Record<string, ReturnType<typeof creditOrders>> = {};
   if (!dates.length) return out;
-  const [orders, hours, refs] = await Promise.all([
+  type Ref = ReferralLink & { second: number };
+  const [orders, hours, hours2, refs] = await Promise.all([
     loadOrders(db, dates),
     db.prepare('SELECT date, campaign_id, hour, purchases, value FROM conversion_hours WHERE date IN (SELECT value FROM json_each(?))').bind(JSON.stringify(dates)).all<HourBudget & { date: string }>().then((r) => r.results),
-    db.prepare(`SELECT name_hash, campaign_id, at FROM ad_referrals WHERE name_hash IS NOT NULL AND at >= ?`).bind(new Date(Date.parse(`${dates.slice().sort()[0]}T00:00:00+07:00`) - 14 * 86_400_000).toISOString()).all<ReferralLink>().then((r) => r.results),
+    db.prepare('SELECT date, campaign_id, hour, purchases, value FROM conversion_hours2 WHERE date IN (SELECT value FROM json_each(?))').bind(JSON.stringify(dates)).all<HourBudget & { date: string }>().then((r) => r.results),
+    db.prepare(`SELECT name_hash, campaign_id, at, psid IN (SELECT psid FROM second_psids) AS second FROM ad_referrals WHERE name_hash IS NOT NULL AND at >= ?`).bind(new Date(Date.parse(`${dates.slice().sort()[0]}T00:00:00+07:00`) - 14 * 86_400_000).toISOString()).all<Ref>().then((r) => r.results),
   ]);
   // Known-wrong Meta purchases (metaAdjust.ts) don't count as orders to credit.
   const adj = await loadAdjustments(db, dates);
@@ -351,10 +354,11 @@ export async function recreditDates(db: D1Database, dates: string[]): Promise<Re
   for (const d of dates) {
     const os = orders.filter((o) => o.date === d);
     if (!os.length) continue;
-    // Only the main page's bills can be its ads' sales (pageSplit.ts); the rest stay without an ad.
-    out[d] = creditOrders(os.filter(isMain), fixed.filter((h) => h.date === d), refs);
+    // Each page's bills are matched to its own ads and its own chats (pageSplit.ts, page2.ts); the unknown stay without an ad.
+    if (!only) out[d] = creditOrders(os.filter(isMain), fixed.filter((h) => h.date === d), refs.filter((r) => !r.second));
+    creditOrders(os.filter((o) => o.page === 'second'), hours2.filter((h) => h.date === d), refs.filter((r) => r.second));
   }
-  await updateCredits(db, orders);
+  await updateCredits(db, only ? orders.filter((o) => o.page === only) : orders);
   return out;
 }
 

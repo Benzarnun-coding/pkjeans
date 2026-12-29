@@ -21,6 +21,7 @@
 
 import type { StoredOrder, UploadedOrder } from './p365.ts';
 import { pageOfBill, type ShopPage } from './pageSplit.ts';
+import { secondPsidsOf } from './page2.ts';
 
 export const AUTO_BY = 'auto:page365';
 export const SWITCH_KEY = 'p365_fetch';
@@ -139,6 +140,8 @@ export interface StepDeps {
   get: <T>(path: string) => Promise<T>;
   /** PSID → name hash already stored by this system (order notes, ad chats). */
   storedHashes: (psids: string[]) => Promise<Map<string, string>>;
+  /** Which of these customers chat with page two (page2.ts): their bills are page two's even without its sign */
+  secondPsids?: (psids: string[]) => Promise<Set<string>>;
   /** PSID → name hash from Meta's profile name (2 requests each), for the PSIDs not stored. */
   lookupHashes: (psids: string[], maxRequests: number) => Promise<Map<string, string>>;
 }
@@ -197,7 +200,8 @@ export async function step(job: FetchJob, deps: StepDeps, budget = STEP_BUDGET):
       const left = rest.filter((p) => !looked.has(p));
       // Whatever Meta couldn't name in this step is tried once more next step, then left without a hash.
       if (!left.length || job.steps > 12 || (canLook && looked.size === 0)) {
-        for (const o of job.orders) delete o.psid;
+        const second = deps.secondPsids ? await deps.secondPsids(job.orders.map((o) => o.psid ?? '')) : new Set<string>();
+        for (const o of job.orders) { if (o.psid && second.has(o.psid)) o.page = 'second'; delete o.psid; }
         job.phase = 'ready';
       }
     }
@@ -299,6 +303,7 @@ export const manualFileFor = (by: string | null) => by !== null && by !== AUTO_B
 export function p365Deps(env: { DB: D1Database }, get: StepDeps['get'], lookup: StepDeps['lookupHashes']): StepDeps {
   return {
     get,
+    secondPsids: (psids) => secondPsidsOf(env.DB, psids),
     storedHashes: async (psids) => {
       const out = new Map<string, string>();
       if (!psids.length) return out;

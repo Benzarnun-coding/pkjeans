@@ -6,6 +6,7 @@
 
 import { loadCapi, type CapiEnv } from './metaPurchases.ts';
 import { parseOrderNote, type StoredNote } from './orderNotes.ts';
+import { noteGate, page2Id, saveDry } from './page2.ts';
 
 const PAGE_ID = (env: CapiEnv) => env.P365_PAGE_ID ?? '115748303500549';
 const DEDUPE_MS = 2 * 3_600_000;
@@ -38,8 +39,18 @@ export async function planNotePurchases(db: D1Database, notes: StoredNote[]): Pr
 /** From the webhook, right after the note is stored: sends it when the sender is live with source "note". */
 export async function sendNotePurchase(env: CapiEnv, note: StoredNote, opts: { force?: boolean } = {}): Promise<{ status: string; detail: string | null }> {
   const cfg = await loadCapi(env.DB);
-  if (!opts.force && (cfg.mode !== 'live' || (await captureSource(env.DB)) !== 'note')) return { status: 'off', detail: null };
-  if (!cfg.dataset_id || !env.META_ACCESS_TOKEN) return { status: 'off', detail: 'ไม่มี Dataset ID หรือ token' };
+  // Page two's customer: its own switch and dataset, never the main page's (page2.ts). `force` doesn't open it either.
+  const p2 = await noteGate(env.DB, note, 'purchases');
+  if (p2 && p2.mode !== 'on') {
+    if (p2.mode === 'dry') {
+      const [plan] = await planNotePurchases(env.DB, [note]);
+      await saveDry(env.DB, { mid: note.mid, kind: 'purchase', psid: note.psid, at: note.at, ok: plan.send, value: plan.value, detail: plan.why });
+    }
+    return { status: 'off', detail: 'เพจสองยังไม่เปิดส่งยอดซื้อ' };
+  }
+  const dataset = p2 ? p2.cfg.dataset_id : cfg.dataset_id;
+  if (!p2 && !opts.force && (cfg.mode !== 'live' || (await captureSource(env.DB)) !== 'note')) return { status: 'off', detail: null };
+  if (!dataset || !env.META_ACCESS_TOKEN) return { status: 'off', detail: 'ไม่มี Dataset ID หรือ token' };
   const done = await env.DB.prepare('SELECT status FROM note_purchases WHERE mid = ?').bind(note.mid).first<{ status: string }>();
   if (done?.status === 'sent') return { status: 'sent', detail: 'ส่งไปแล้ว' };
   const [plan] = await planNotePurchases(env.DB, [note]);
@@ -50,9 +61,9 @@ export async function sendNotePurchase(env: CapiEnv, note: StoredNote, opts: { f
   const event = {
     event_name: 'Purchase', event_time: Math.floor(Date.parse(note.at) / 1000), event_id: `note-${note.mid}`,
     action_source: 'business_messaging', messaging_channel: 'messenger',
-    user_data: { page_id: PAGE_ID(env), page_scoped_user_id: note.psid }, custom_data: { currency: 'THB', value: plan.value },
+    user_data: { page_id: p2 ? page2Id(env) : PAGE_ID(env), page_scoped_user_id: note.psid }, custom_data: { currency: 'THB', value: plan.value },
   };
-  const r = await fetch(`https://graph.facebook.com/${env.META_API_VERSION ?? 'v21.0'}/${cfg.dataset_id}/events?access_token=${encodeURIComponent(env.META_ACCESS_TOKEN)}`, {
+  const r = await fetch(`https://graph.facebook.com/${env.META_API_VERSION ?? 'v21.0'}/${dataset}/events?access_token=${encodeURIComponent(env.META_ACCESS_TOKEN)}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: [event] }),
   });
   const b: any = await r.json().catch(() => ({}));

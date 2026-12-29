@@ -1,9 +1,15 @@
 // Tests only: a D1 stand-in over node:sqlite, enough for prepare().bind().all()/first()/run() and batch().
 import { DatabaseSync } from 'node:sqlite';
 
+/** Page two's tables (migration 0089), asked by nearly every part that handles a customer. */
+const PAGE2 = `CREATE TABLE IF NOT EXISTS second_psids (psid TEXT PRIMARY KEY, at TEXT);
+  CREATE TABLE IF NOT EXISTS conversion_hours2 (date TEXT, campaign_id TEXT, hour TEXT, purchases REAL, value REAL);
+  CREATE TABLE IF NOT EXISTS page2_dry (mid TEXT, kind TEXT, psid TEXT, at TEXT, ok INTEGER, value REAL, detail TEXT, PRIMARY KEY (mid, kind));`;
+
 export function sqliteD1(schema: string): { raw: DatabaseSync; d1: D1Database } {
   const raw = new DatabaseSync(':memory:');
   raw.exec(schema);
+  raw.exec(PAGE2);
   const stmt = (sql: string, args: unknown[] = []) => ({
     bind: (...a: unknown[]) => stmt(sql, a),
     all: async () => ({ results: raw.prepare(sql).all(...(args as any[])) }),

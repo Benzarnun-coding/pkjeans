@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { hashName } from './p365.ts';
 import { extractReferrals, nameHashes, pickPage, SHOP_PAGE_ID } from './webhook.ts';
+import { sqliteD1 } from './sqliteD1.ts';
 
 test('referrals are read from referral, postback and first-message events; echoes and plain messages are not', () => {
   const rows = extractReferrals([
@@ -40,7 +41,7 @@ test('name hashes fall back to the conversation when Meta refuses the profile, a
     return r({});
   }) as typeof fetch;
   try {
-    const env = { DB: null as any, META_ACCESS_TOKEN: 't', META_WEBHOOK_VERIFY_TOKEN: 'salt' };
+    const env = { DB: sqliteD1('').d1, META_ACCESS_TOKEN: 't', META_WEBHOOK_VERIFY_TOKEN: 'salt' };
     const one = await nameHashes(env, ['p1']);
     assert.equal(one.get('p1'), await hashName('somchai p1', 'salt'));
     urls.length = 0;

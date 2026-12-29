@@ -64,9 +64,9 @@ export async function gatherFacts(db: D1Database, opts: { p365Login: () => Promi
   const now = opts.now ?? new Date();
   const since = new Date(now.getTime() - 86_400_000).toISOString();
   const [chat, up, run, imgs, fails, ks, login, none] = await Promise.all([
-    db.prepare('SELECT max(at) AS at FROM chat_messages').first<{ at: string | null }>().catch(() => null),
+    db.prepare('SELECT max(at) AS at FROM chat_messages WHERE psid NOT IN (SELECT psid FROM second_psids)').first<{ at: string | null }>().catch(() => null),
     db.prepare('SELECT count(*) AS n FROM p365_uploads WHERE date = ?').bind(opts.yesterday).first<{ n: number }>().catch(() => null),
-    db.prepare('SELECT run_at, report FROM runs WHERE dry_run = 0 ORDER BY run_at DESC LIMIT 1').first<{ run_at: string; report: string }>().catch(() => null),
+    db.prepare('SELECT run_at, report FROM runs WHERE dry_run = 0 AND trigger NOT LIKE \'page2%\' ORDER BY run_at DESC LIMIT 1').first<{ run_at: string; report: string }>().catch(() => null),
     db.prepare(`SELECT count(*) AS n FROM creative_candidates WHERE kind = 'image' AND created_by = 'ai' AND created_at >= ?`).bind(since).first<{ n: number }>().catch(() => null),
     // A test-ad launch that failed and then went live on a later try is not a problem any more (9 Dec: 7 sets failed on
     // 8 Dec, all were running by midnight, and the 10:00 watchdog still tagged Benz and Max about them).

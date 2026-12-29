@@ -35,7 +35,7 @@ const SORT_LABEL: Record<SortKey, string> = {
 const roasOf = (c: CampaignView) => (c.metrics && c.metrics.spend > 0 ? c.metrics.purchase_value / c.metrics.spend : null);
 
 export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRules, onOpenCampaign, stageTab, onStageTab, preview, ideas }: Props) {
-  // One page's board or both. Page two's ads are read on their own: another ad account, looked at only.
+  // One page's board or both. Page two's ads are read on their own: another ad account.
   const [picked, setPicked] = useState<PageView>(savedPageView);
   const [two, setTwo] = useState<PageTwo | null>(null);
   useEffect(() => {
@@ -183,7 +183,7 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
 
       {view === 'second' && twoOn && <p className="muted small meta-line">เปิดอยู่ {twoOn.length} แคมเปญ · งบรวม {baht(twoBudget)}/วัน</p>}
 
-      {view !== 'main' && two?.on && two.campaigns && <PageTwoCampaigns two={two} />}
+      {view !== 'main' && two?.on && two.campaigns && <PageTwoCampaigns two={two} stages={data.stages} guardrails={data.settings.guardrails} canEdit={!data.snapshot} onDone={() => { api.pageTwo(window).then(setTwo).catch(() => {}); }} />}
       {view !== 'second' && <><StageTabs stages={data.stages} campaigns={data.campaigns} value={stageTab} onChange={onStageTab} withAll />
       <StageSection
         key={stageTab}

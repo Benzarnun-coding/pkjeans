@@ -3,6 +3,7 @@
 // numbers (tracking, bank, ID) and anything that looks like an address — for 30 days, without names. It is joined
 // to ads through ad_referrals.psid and to orders through the admins' order notes. Nothing here replies to anyone.
 
+import { MAIN_PSID } from './page2.ts';
 export interface ChatEvent {
   sender?: { id: string };
   recipient?: { id: string };
@@ -104,9 +105,9 @@ export interface ChatSummary {
 export async function chatSummary(db: D1Database, days = 7, now = new Date()): Promise<ChatSummary> {
   const since = new Date(now.getTime() - days * 86_400_000).toISOString();
   const [totals, refs, msgs, notes] = await Promise.all([
-    db.prepare(`SELECT count(*) n, sum(from_page) page, count(DISTINCT psid) threads FROM chat_messages WHERE at >= ?`).bind(since).first<{ n: number; page: number | null; threads: number }>(),
-    db.prepare(`SELECT psid, min(at) at, campaign_id FROM ad_referrals WHERE at >= ? GROUP BY psid`).bind(since).all<{ psid: string; at: string; campaign_id: string | null }>(),
-    db.prepare(`SELECT psid, at, from_page FROM chat_messages WHERE at >= ? ORDER BY at`).bind(since).all<{ psid: string; at: string; from_page: number }>(),
+    db.prepare(`SELECT count(*) n, sum(from_page) page, count(DISTINCT psid) threads FROM chat_messages WHERE at >= ? AND ${MAIN_PSID}`).bind(since).first<{ n: number; page: number | null; threads: number }>(),
+    db.prepare(`SELECT psid, min(at) at, campaign_id FROM ad_referrals WHERE at >= ? AND ${MAIN_PSID} GROUP BY psid`).bind(since).all<{ psid: string; at: string; campaign_id: string | null }>(),
+    db.prepare(`SELECT psid, at, from_page FROM chat_messages WHERE at >= ? AND ${MAIN_PSID} ORDER BY at`).bind(since).all<{ psid: string; at: string; from_page: number }>(),
     db.prepare(`SELECT psid, min(at) at FROM order_notes WHERE at >= ? GROUP BY psid`).bind(since).all<{ psid: string; at: string }>().catch(() => ({ results: [] as { psid: string; at: string }[] })),
   ]);
   const byPsid = new Map<string, { at: string; from_page: number }[]>();
@@ -152,8 +153,8 @@ const bkkHour = (iso: string) => (new Date(iso).getUTCHours() + 7) % 24;
 /** One window (e.g. yesterday in Bangkok time) of chats: replies, unanswered customers, chats per ad campaign. */
 export async function chatDay(db: D1Database, from: string, to: string, now = new Date()): Promise<ChatDay> {
   const [msgs, refs, notes] = await Promise.all([
-    db.prepare(`SELECT psid, at, from_page, text FROM chat_messages WHERE at >= ? AND at < ? ORDER BY at`).bind(from, to).all<{ psid: string; at: string; from_page: number; text: string | null }>(),
-    db.prepare(`SELECT psid, min(at) at, campaign_id FROM ad_referrals WHERE at >= ? AND at < ? GROUP BY psid`).bind(from, to).all<{ psid: string; at: string; campaign_id: string | null }>(),
+    db.prepare(`SELECT psid, at, from_page, text FROM chat_messages WHERE at >= ? AND at < ? AND ${MAIN_PSID} ORDER BY at`).bind(from, to).all<{ psid: string; at: string; from_page: number; text: string | null }>(),
+    db.prepare(`SELECT psid, min(at) at, campaign_id FROM ad_referrals WHERE at >= ? AND at < ? AND ${MAIN_PSID} GROUP BY psid`).bind(from, to).all<{ psid: string; at: string; campaign_id: string | null }>(),
     db.prepare(`SELECT psid, min(at) at FROM order_notes WHERE at >= ? GROUP BY psid`).bind(from).all<{ psid: string; at: string }>().catch(() => ({ results: [] as { psid: string; at: string }[] })),
   ]);
   const byPsid = new Map<string, { at: string; from_page: number }[]>();

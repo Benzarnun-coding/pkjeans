@@ -8,7 +8,6 @@ import type { Entity, Window } from '../../ads-engine/src/types.ts';
 import { windowDates } from './conversionStore.ts';
 import { loadOrders, loadUploads, type StoredOrder } from './p365.ts';
 import { loadAdjustments, type Adjustment } from './metaAdjust.ts';
-import { isMain } from './pageSplit.ts';
 
 /** Windows the overlay touches: the short ones rules use for decisions (longer ones feed the economics estimate). */
 const OVERLAY: Window[] = ['yesterday', 'last_3d', 'last_7d', 'last_14d'];
@@ -23,14 +22,14 @@ export const MIN_CREDITED_SHARE = 0.8;
 export interface DayActual { revenue: number; orders: number }
 
 /** Per date, per campaign: real revenue and orders, for the dates that are uploaded and credited well enough. */
-export function actualDays(orders: StoredOrder[], uploaded: Set<string>): { days: Map<string, Map<string, DayActual>>; weak: string[] } {
+export function actualDays(orders: StoredOrder[], uploaded: Set<string>, of: 'main' | 'second' = 'main'): { days: Map<string, Map<string, DayActual>>; weak: string[] } {
   const byDate = new Map<string, StoredOrder[]>();
-  for (const o of orders) if (uploaded.has(o.date) && o.page !== 'second') byDate.set(o.date, [...(byDate.get(o.date) ?? []), o]);
+  for (const o of orders) if (uploaded.has(o.date) && (of === 'second' ? o.page === 'second' : o.page !== 'second')) byDate.set(o.date, [...(byDate.get(o.date) ?? []), o]);
   const days = new Map<string, Map<string, DayActual>>();
   const weak: string[] = [];
   for (const date of [...uploaded].sort()) {
     const list = byDate.get(date) ?? [];
-    const credited = list.filter((o) => isMain(o) && o.match !== 'none' && o.campaign_id);
+    const credited = list.filter((o) => (o.page ?? 'main') === of && o.match !== 'none' && o.campaign_id);
     if (!list.length || credited.length / list.length < MIN_CREDITED_SHARE) { weak.push(date); continue; }
     const m = new Map<string, DayActual>();
     for (const o of credited) {
@@ -90,15 +89,15 @@ export function overlayActual(
 
 /** Loads what the overlay needs and applies it; never throws (falls back to Meta's numbers with a note). */
 export async function applyActual(
-  db: D1Database, entities: Entity[], windows: Window[], daily: (w: Window) => Promise<CampaignDayRow[]>, now: Date,
+  db: D1Database, entities: Entity[], windows: Window[], daily: (w: Window) => Promise<CampaignDayRow[]>, now: Date, of: 'main' | 'second' = 'main',
 ): Promise<string[]> {
   const use = windows.filter((w) => OVERLAY.includes(w));
   if (!use.length) return [];
   try {
     const all = [...new Set(use.flatMap((w) => windowDates(w, now.getTime())))];
-    const [uploads, adj] = await Promise.all([loadUploads(db, all), loadAdjustments(db, all)]);
+    const [uploads, adj] = await Promise.all([loadUploads(db, all), of === 'main' ? loadAdjustments(db, all) : []]);
     if (!uploads.size && !adj.length) return ['ยังไม่มีไฟล์ Page365 ในช่วงที่กฎดู — ตัดสินจากยอดแท็ก Meta'];
-    const { days, weak } = uploads.size ? actualDays(await loadOrders(db, [...uploads.keys()]), new Set(uploads.keys())) : { days: new Map<string, Map<string, DayActual>>(), weak: [] as string[] };
+    const { days, weak } = uploads.size ? actualDays(await loadOrders(db, [...uploads.keys()], of), new Set(uploads.keys()), of) : { days: new Map<string, Map<string, DayActual>>(), weak: [] as string[] };
     const notes = weak.length ? [`ไฟล์ Page365 ${weak.join(', ')} จับคู่แอดได้ไม่ถึง ${MIN_CREDITED_SHARE * 100}% — วันนั้นใช้ยอดแท็ก Meta`] : [];
     if (!days.size && !adj.some((a) => a.campaign_id)) return notes;
     // One Meta call covers every window: the longest one in use.

@@ -91,7 +91,8 @@ import { shadowStats, shadowStep } from './noteShadow.ts';
 import { aiCostFacts, aiCostText } from './aiCost.ts';
 import { closeCase as closeBillCase, keyMatches, readClose, recentClosed } from './caseDone.ts';
 import { autoReadyMode, autoSendMode, readySweep, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
-import { nameHashes, pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
+import { loadPage2, page2Status, savePage2, MAIN_PSID } from './page2.ts';
+import { connectSecond, secondConnected, nameHashes, pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
 
 export interface Env {
@@ -102,6 +103,7 @@ export interface Env {
   META_AD_ACCOUNT_ID: string;
   /** Page two's ad account, spend read only (pageSplit.ts) */
   META_AD_ACCOUNT_ID_2?: string;
+  META_PAGE_ID_2?: string;
   META_API_VERSION?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
@@ -233,7 +235,7 @@ async function runBrain(env: Env, trigger: string, opts: { dry?: boolean } = {})
   const since7 = new Date(Date.now() - 7 * 86_400_000).toISOString();
   const [g, ideas, settings, cfg, img, ap, lastRun, launched, graduated, stoppedRows, notes, last] = await Promise.all([
     loadGoal(env), buildPostIdeas(env), loadSettings(env.DB), grokAds.loadStudioAds(env.DB), imageAi.loadImageAi(env.DB), autopilot.loadAutopilot(env.DB),
-    env.DB.prepare('SELECT report FROM runs WHERE dry_run = 0 ORDER BY run_at DESC LIMIT 1').first<{ report: string }>(),
+    env.DB.prepare("SELECT report FROM runs WHERE dry_run = 0 AND trigger NOT LIKE 'page2%' ORDER BY run_at DESC LIMIT 1").first<{ report: string }>(),
     env.DB.prepare(`SELECT count(*) n FROM audit WHERE action = 'grokad.launched' AND at >= ?`).bind(since7).first<{ n: number }>(),
     env.DB.prepare(`SELECT count(*) n FROM audit WHERE action = 'campaign.stage' AND at >= ? AND detail LIKE '%Grok%' AND (detail LIKE '%"to":"testing"%' OR detail LIKE '%"to":"winning"%')`).bind(since7).first<{ n: number }>(),
     env.DB.prepare(`SELECT detail FROM audit WHERE action = 'grokad.stopped' AND at >= ?`).bind(since7).all<{ detail: string }>(),
@@ -706,6 +708,27 @@ function metaFor(env: Env): MetaLike {
   return new MetaClient(env.META_ACCESS_TOKEN, env.META_AD_ACCOUNT_ID, env.META_API_VERSION);
 }
 
+/** Page two's ad account; null when it isn't set up (or with mock data). */
+function metaFor2(env: Env): MetaLike | null {
+  if (env.DEV_MOCK_META === 'true' || !env.META_ACCESS_TOKEN || !env.META_AD_ACCOUNT_ID_2) return null;
+  return new MetaClient(env.META_ACCESS_TOKEN, env.META_AD_ACCOUNT_ID_2, env.META_API_VERSION);
+}
+
+/** The stage rules on page two's ad account (page2.ts): for real only when its switch is on, else a dry run. */
+async function secondRun(env: Env, trigger: string, forceDry = false): Promise<Awaited<ReturnType<typeof runAutomation>> | null> {
+  const meta = metaFor2(env);
+  if (!meta || !(await loadSplit(env.DB)).on) return null;
+  const cfg = await loadPage2(env.DB);
+  if (cfg.rules === 'off' && !forceDry) return null;
+  // The rules look back 14 days: hours not stored yet are fetched first, then page two's bills are matched to its ads.
+  await syncConversionHours(env.DB, meta, { recent: 1, backfill: 14, keepDays: 14, of: 'second' });
+  await recreditDates(env.DB, windowDates('last_14d'), 'second');
+  const main = await loadSettings(env.DB);
+  const report = await runAutomation(env, meta, { trigger: `page2:${trigger}`, dryRun: forceDry || cfg.rules !== 'on' || main.dry_run, second: { account: env.META_AD_ACCOUNT_ID_2!, max_total: cfg.max_total } });
+  if (!report.dry_run) await env.DB.prepare("DELETE FROM meta_cache WHERE key LIKE 'page2camp3:%'").run();
+  return report;
+}
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
@@ -767,6 +790,8 @@ export default {
         // Hourly purchases: refresh the last 3 days (late tags) and fill a few missing older days.
         Promise.resolve().then(() => syncConversionHours(env.DB, metaFor(env))).catch(() => null),
       ])
+        // Page two's own hours, for crediting its bills to its ads (page2.ts).
+        .then(() => { const m2 = metaFor2(env); return m2 ? syncConversionHours(env.DB, m2, { of: 'second' }).catch((err) => console.error('page two hours', err)) : null; })
         // Page365 bill cards Meta counted as sales (billCards.ts; only when switched on), before orders are re-credited.
         .then(() => applyCardCorrections(env.DB, [bkkDate(1), bkkDate(2), bkkDate(3)], 'auto').catch((err) => console.error('card correction', err)))
         .then(() => recreditDates(env.DB, [bkkDate(1), bkkDate(2), bkkDate(3)]).catch(() => null))
@@ -817,6 +842,8 @@ async function rulesRun(env: Env, morning: boolean, trigger: string): Promise<vo
   }
   const day = new Date(Date.now() + 7 * 3_600_000).getUTCDay();
   await runAutomation(env, meta, { trigger })
+    // Then the same rules on page two's ads (its own switch, starts as a dry run).
+    .then(() => secondRun(env, trigger).catch((err) => console.error('page two run', err)))
     // Monday morning: ask whether the shop-wide daily cap may grow (goal.ts).
     .then(() => (morning && day === 1 ? scaleCheck(env).catch((err) => console.error('scale', err)) : null))
     // Monday: the central brain reads the week and adjusts within its bounds (brain.ts).
@@ -957,6 +984,7 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
       if (input?.status !== 'ACTIVE' && input?.status !== 'PAUSED') throw new BadRequest('status ต้องเป็น ACTIVE หรือ PAUSED');
       await meta.setStatus(id, input.status);
       await patchCachedEntity(env.DB, id, { status: input.status });
+      await env.DB.prepare("DELETE FROM meta_cache WHERE key LIKE 'page2camp3:%'").run();
       await audit(env.DB, user, 'meta.status', id, { status: input.status, name: input.name });
       return json({ ok: true });
     }
@@ -967,6 +995,7 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     }
     await meta.setDailyBudget(id, Math.round(amount));
     await patchCachedEntity(env.DB, id, { daily_budget: Math.round(amount) });
+    await env.DB.prepare("DELETE FROM meta_cache WHERE key LIKE 'page2camp3:%'").run();
     await insertBudgetChanges(env.DB, [{ entity_id: id, name: String(input.name ?? ''), from: input.from ?? null, to: Math.round(amount) }], 'dashboard');
     await audit(env.DB, user, 'meta.budget', id, { from: input.from ?? null, to: Math.round(amount), name: input.name });
     return json({ ok: true });
@@ -1175,7 +1204,31 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     const dates = windowDates(parseView(url.searchParams.get('window')));
     const from = dates[0] < split.since ? split.since : dates[0], to = dates[dates.length - 1];
     const r = split.on ? await secondCampaigns(env, from, to) : { rows: null, error: null, status_error: undefined };
-    return json({ ...split, from, to, campaigns: r.rows, error: r.error, status_error: r.status_error ?? null });
+    const stages = r.rows?.length ? await loadCampaignSettings(env.DB) : null;
+    return json({ ...split, from, to, rules: (await loadPage2(env.DB)).rules, campaigns: r.rows?.map((c) => ({ ...c, stage_id: stages!.get(c.id)?.stage_id ?? null })) ?? null, error: r.error, status_error: r.status_error ?? null });
+  }
+  // Page two working by itself (page2.ts): switches, what the dry runs would have done, its chat connection.
+  if (path === '/api/page2' && method === 'GET') {
+    const [st, connected] = await Promise.all([page2Status(env.DB), env.META_ACCESS_TOKEN && env.DEV_MOCK_META !== 'true' ? secondConnected(env).catch(() => null) : null]);
+    return json({ ...st, connected });
+  }
+  if (path === '/api/page2' && method === 'PUT') {
+    if (role !== 'owner') return json({ error: 'เฉพาะเจ้าของเปิดปิดได้' }, 403);
+    const before = await loadPage2(env.DB);
+    const cfg = await savePage2(env.DB, await body()).catch((err) => { throw new BadRequest(err.message); });
+    await audit(env.DB, user, 'page2.settings', 'page2', { before, after: cfg });
+    return json(cfg);
+  }
+  if (path === '/api/page2/dry-run' && method === 'POST') {
+    const report = await secondRun(env, `manual:${user}`, true);
+    if (!report) throw new BadRequest('ยังลองรันไม่ได้: ต้องเปิดแยกเพจและตั้งบัญชีแอดเพจสองก่อน');
+    return json(report);
+  }
+  if (path === '/api/page2/connect' && method === 'POST') {
+    if (role !== 'owner') return json({ error: 'เฉพาะเจ้าของเชื่อมต่อได้' }, 403);
+    const r = await connectSecond(env).catch((err) => { throw new BadRequest(err.message); });
+    await audit(env.DB, user, 'page2.connect', 'page2', r);
+    return json({ ok: true });
   }
   // Today's bills per page, read live from Page365 for the overview (todayBills.ts): to look at only.
   if (path === '/api/today-bills' && method === 'GET') {
@@ -2912,7 +2965,7 @@ async function sendChatReport(env: Env, scope: 'yesterday' | 'today'): Promise<{
 /** Conversations in a window, customers who wrote first and longest first, each line labelled by who wrote it. */
 async function loadConversations(env: Env, from: string, to: string): Promise<Conversation[]> {
   const [msgs, refs, notes] = await Promise.all([
-    env.DB.prepare('SELECT psid, at, from_page, text, attachments, sender_app FROM chat_messages WHERE at >= ? AND at < ? ORDER BY at').bind(from, to).all<{ psid: string; at: string; from_page: number; text: string | null; attachments: string | null; sender_app: string | null }>(),
+    env.DB.prepare('SELECT psid, at, from_page, text, attachments, sender_app FROM chat_messages WHERE at >= ? AND at < ? AND ' + MAIN_PSID + ' ORDER BY at').bind(from, to).all<{ psid: string; at: string; from_page: number; text: string | null; attachments: string | null; sender_app: string | null }>(),
     env.DB.prepare('SELECT psid, campaign_id FROM ad_referrals WHERE at >= ? AND at < ? GROUP BY psid').bind(new Date(Date.parse(from) - 7 * 86_400_000).toISOString(), to).all<{ psid: string; campaign_id: string | null }>(),
     env.DB.prepare('SELECT DISTINCT psid FROM order_notes WHERE at >= ? AND at < ?').bind(from, to).all<{ psid: string }>().catch(() => ({ results: [] as { psid: string }[] })),
   ]);

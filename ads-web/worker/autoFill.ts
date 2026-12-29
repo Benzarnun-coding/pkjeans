@@ -20,6 +20,9 @@ import { applyCorrection, billItems, change, correctionOn, decide, noteItems, SA
 import { billCase, forwardCase, type CaseForwardEnv } from './caseForward.ts';
 import { applyFill, call, CANCEL_HINT, draftHoldsNote, findDraft, P365Error, planFill, type FillEnv, type P365Order } from './p365fill.ts';
 import { loadSubstitutes } from './substitutes.ts';
+import { fillSince, isSecondPsid, loadPage2, noteGate, page2Id, saveDry, secondPsidsOf } from './page2.ts';
+import { billByNo, findBill, openOffline, p2Name, readChat } from './page2Bill.ts';
+import type { ChatMessage } from './addressReader.ts';
 
 export interface AutoEnv extends FillEnv, DiscordEnv, CaseForwardEnv { DB: D1Database; /** #ออเดอร์มีปัญหา (Benz 15 Oct); falls back to the ads channel via the bot */ DISCORD_ORDER_WEBHOOK_URL?: string; /** who answers for problem bills (เนย, Benz 15 Oct); empty = the deciders */ DISCORD_ORDER_OWNER_IDS?: string }
 
@@ -103,6 +106,7 @@ function corrected(note: StoredNote, bill: P365Order, other: { mid: string; at: 
  * is a correction, left for a person — or, with note_correction on, applied to that bill (noteCorrection.ts).
  */
 export async function ensureDraft(env: AutoEnv, note: StoredNote): Promise<{ draft: P365Order | null; billed?: P365Order; why?: string; replaced?: number; correct?: { at: string } }> {
+  if (await isSecondPsid(env.DB, note.psid)) return ensureSecondDraft(env, note);
   const t = Date.parse(note.at);
   const fix = await correctionOn(env.DB, note.at);
   const who = await customerFor(env, note.psid);
@@ -150,6 +154,47 @@ export async function ensureDraft(env: AutoEnv, note: StoredNote): Promise<{ dra
   return { draft };
 }
 
+/** Page two's page token and the customer's Facebook name, from Meta (page two isn't in Page365). */
+async function secondPerson(env: AutoEnv, psid: string): Promise<{ page: { id: string; token: string } | null; name: string | null }> {
+  const [{ pageOf }, { customerName }] = await Promise.all([import('./webhook.ts'), import('./serviceAlert.ts')]);
+  const page = await pageOf(env as any, page2Id(env as any));
+  return { page, name: page && (await customerName(env as any, psid, page)) };
+}
+
+/**
+ * The same for page two (Benz 2026-12-29): no customer of it in Page365, so a bill is found by the note it was filled from,
+ * else by the name on it ("P2-<Facebook name>"), else opened without a chat (page2Bill.ts). Nothing is ever deleted here.
+ */
+async function ensureSecondDraft(env: AutoEnv, note: StoredNote): ReturnType<typeof ensureDraft> {
+  const t = Date.parse(note.at);
+  if (note.fill_order_no) {
+    const mine = await billByNo(env, note.fill_order_no);
+    if (mine?.stage === 'draft' && !(await othersNoteOn(env.DB, mine.no, note.psid))) return { draft: mine };
+  }
+  const { page, name } = await secondPerson(env, note.psid);
+  if (!name) return { draft: null, why: page ? 'อ่านชื่อเฟซบุ๊กของลูกค้าเพจสองไม่ได้ — เปิดบิลเอง' : 'ระบบเข้าเพจสองไม่ได้ (โทเค็น Meta) — เปิดบิลเอง' };
+  const last = await env.DB.prepare('SELECT mid, at, fill_order_no AS no FROM order_notes WHERE psid = ? AND mid != ? AND filled_at IS NOT NULL AND fill_order_no IS NOT NULL ORDER BY at DESC LIMIT 1')
+    .bind(note.psid, note.mid).first<{ mid: string; at: string; no: number }>();
+  const near = !!last && Math.abs(Date.parse(last.at) - t) <= SAME_ORDER_MS;
+  if (last && (near || (await correctionOn(env.DB, note.at)))) {
+    const bill = await billByNo(env, last.no);
+    // A number can be reused after its draft was deleted: only this customer's own bill counts.
+    if (bill && !(await othersNoteOn(env.DB, bill.no, note.psid))) {
+      const fixed = (await correctionOn(env.DB, note.at)) ? corrected(note, bill, last) : null;
+      if (fixed) return fixed;
+      if (near) return { draft: bill, why: `สรุปซ้ำ: บิล #${bill.no} ใส่ไปแล้วจากสรุปตอน ${bkk(last.at)} น. — ถ้าเป็นการแก้ ให้แก้ในบิลนั้น` };
+    }
+  }
+  const open = await findBill(env, note, name, async (no) => !!(await otherNoteOn(env.DB, no, note)) || othersNoteOn(env.DB, no, note.psid));
+  if (open) return open.stage === 'draft' ? { draft: open } : { draft: null, billed: open };
+  const draft = await openOffline(env, name);
+  return draft ? { draft } : { draft: null, why: `สั่งเปิดบิล ${p2Name(name)} ใน Page365 แล้วแต่ไม่ได้บิลกลับมา — เปิดบิลเอง` };
+}
+
+/** The bill number is another customer's note's. */
+const othersNoteOn = async (db: D1Database, no: number, psid: string) => !!(await db.prepare('SELECT 1 AS x FROM order_notes WHERE fill_order_no = ? AND psid != ? AND filled_at IS NOT NULL AND at >= ? LIMIT 1')
+  .bind(no, psid, new Date(Date.now() - 3 * 86_400_000).toISOString()).first());
+
 export interface AutoResult { status: 'filled' | 'needs_person' | 'skipped' | 'waiting'; order_no: number | null; reasons: string[] }
 
 /** Note state while its draft is open but not filled yet: the sweep finishes it (counted, gives up after 3 tries). */
@@ -170,7 +215,16 @@ export async function claimNote(db: D1Database, mid: string): Promise<boolean> {
 
 /** One note, start to finish. Never throws: failures become a Discord message. */
 export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force?: boolean; claim?: boolean } = {}): Promise<AutoResult> {
-  if (!opts.force && !(await autoFillOn(env.DB))) return { status: 'skipped', order_no: null, reasons: ['ปิดอยู่'] };
+  if (!opts.force) {
+    // Page two's customer: its own switch (page2.ts). Not readable = nothing is done; the sweep comes back to the note.
+    const p2 = await noteGate(env.DB, note, 'fill').catch((err) => { console.error('page2 gate', err); return undefined; });
+    if (p2 === undefined) return { status: 'skipped', order_no: null, reasons: ['อ่านสวิตช์เพจสองไม่ได้'] };
+    if (p2 && p2.mode !== 'on') {
+      if (p2.mode === 'dry') await dryFill(env, note).catch((err) => console.error('page2 dry fill', err));
+      return { status: 'skipped', order_no: null, reasons: ['เพจสองยังไม่เปิดเติมบิล'] };
+    }
+    if (!p2 && !(await autoFillOn(env.DB))) return { status: 'skipped', order_no: null, reasons: ['ปิดอยู่'] };
+  }
   if (opts.claim && !(await claimNote(env.DB, note.mid))) return { status: 'skipped', order_no: null, reasons: ['ทำไปแล้วหรือกำลังทำ'] };
   let draft: P365Order | null = null;
   let name = '';
@@ -223,7 +277,17 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
     await markFill(env.DB, note.mid, { by: 'auto', order_no: draft.no, error: `${OPENED} (${tries})` });
 
     // 2. Details: items, price, address — filled when nothing stops it, else a person is asked.
-    const plan = await planFill(env, note, { draft });
+    // Page two: its chat is read from the page, Page365 has none.
+    const second = await isSecondPsid(env.DB, note.psid);
+    let chat: ChatMessage[] | undefined, chatError = '';
+    if (second) {
+      try {
+        const { page } = await secondPerson(env, note.psid);
+        chat = page ? await readChat(page, note.psid) : [];
+      } catch (err: any) { chat = []; chatError = err?.message ?? String(err); }
+    }
+    const plan = await planFill(env, note, { draft, chat });
+    if (chatError) plan.warnings.push(chatError);
     // Warnings only (an address doubt, a small discount): fill anyway — items, price and whatever address could
     // be read — and ask a person to check (Benz 15 Oct: a bill left empty for a doubt about the name is worse).
     if (!plan.problems.length && plan.order) {
@@ -231,7 +295,8 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
       await markFill(env.DB, note.mid, { by: 'auto', order_no: r.order.no, error: null });
       if (plan.warnings.length) await tell(env, note, r.order, name, plan.warnings, true);
       // Nothing to check: the bill is sent to the customer by itself after a wait (autoSend.ts; dry run until switched on).
-      else await queueSend(env.DB, r.order).catch((err) => console.error('queue send', err));
+      // Not page two's: its customer has no chat in Page365 to send the bill to.
+      else if (!second) await queueSend(env.DB, r.order).catch((err) => console.error('queue send', err));
       // Counted, so the share of bills a person is asked to check can be measured (the Discord post leaves no row).
       if (plan.warnings.length) await audit(env.DB, 'อัตโนมัติ', 'fill.check', String(r.order.no), { warnings: plan.warnings.map((w) => w.slice(0, 80)) }).catch(() => null);
       // No ตำบล on the bill: the customer is asked in the chat (dry run until Benz switches it on; tambonAsk.ts).
@@ -259,6 +324,24 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
     await markFill(env.DB, note.mid, { by: 'auto', order_no: draft?.no ?? null, error: `ต้องให้คนดู: ${why.join(' · ')}` }).catch(() => null);
     await tell(env, note, draft, name, why).catch(() => null);
     return { status: 'needs_person', order_no: draft?.no ?? null, reasons: why };
+  }
+}
+
+/** What a fill of page two's note would do, from reads only: no draft opened, the address not read (that costs AI). */
+async function dryFill(env: AutoEnv, note: StoredNote): Promise<void> {
+  const save = (ok: boolean, value: number | null, detail: string) => saveDry(env.DB, { mid: note.mid, kind: 'fill', psid: note.psid, at: note.at, ok, value, detail: detail.slice(0, 500) });
+  try {
+    const { page, name } = await secondPerson(env, note.psid);
+    const chat = page ? await readChat(page, note.psid) : [];
+    const plan = await planFill(env, note, { readAddress: false, draft: null, chat });
+    // No draft yet: normal, none is opened in a dry run.
+    const stops = plan.problems.filter((p) => !p.startsWith('ไม่เจอร่างบิล'));
+    if (!name) stops.unshift('อ่านชื่อเฟซบุ๊กลูกค้าไม่ได้ เปิดบิลไม่ได้');
+    if (!chat.length) stops.push('อ่านแชทเพจสองไม่ได้');
+    const doubts = plan.warnings.filter((w) => !w.startsWith('ยังไม่ได้อ่านที่อยู่'));
+    await save(!stops.length, plan.total ?? null, [...stops, ...doubts].join(' · ') || plan.lines.map((l) => `${l.sku ?? l.code} ×${l.qty}`).join(', '));
+  } catch (err: any) {
+    await save(false, null, String(err?.message ?? err));
   }
 }
 
@@ -317,8 +400,9 @@ export async function sweepNotes(env: AutoEnv, opts: { force?: boolean } = {}): 
   // instr, not LIKE: D1 refuses LIKE patterns this long in Thai ("pattern too complex").
   const note = await env.DB.prepare(
     `SELECT * FROM order_notes WHERE at >= ? AND at <= ? AND filled_at IS NULL
-       AND (fill_error IS NULL OR instr(fill_error, ?) = 1 OR instr(fill_error, ?) = 1) ORDER BY at LIMIT 1`,
-  ).bind(from, to, OPENED, WAITING).first<StoredNote>();
+       AND (fill_error IS NULL OR instr(fill_error, ?) = 1 OR instr(fill_error, ?) = 1)
+       AND (at >= ? OR psid NOT IN (SELECT psid FROM second_psids)) ORDER BY at LIMIT 1`,
+  ).bind(from, to, OPENED, WAITING, await fillSince(env.DB)).first<StoredNote>();
   if (!note) return null;
   if (triesOf(note.fill_error) >= 3) {
     const why = ['เปิดร่างแล้วแต่ใส่รายละเอียดไม่สำเร็จ 3 ครั้ง — ใส่เองในร่าง'];
@@ -371,7 +455,7 @@ export async function cronSweep(env: AutoEnv): Promise<void> {
     await accuracyPost(env).catch((err) => console.error('accuracy post', err));
   }
   const hour = (new Date().getUTCHours() + 7) % 24;
-  const last = await env.DB.prepare('SELECT max(at) AS at FROM chat_messages').first<{ at: string | null }>().catch(() => null);
+  const last = await env.DB.prepare('SELECT max(at) AS at FROM chat_messages WHERE psid NOT IN (SELECT psid FROM second_psids)').first<{ at: string | null }>().catch(() => null);
   if (hour >= 10 && hour < 23 && last?.at && Date.now() - Date.parse(last.at) > 3 * 3_600_000) {
     await tell(env, { mid: '', psid: '', at: new Date().toISOString(), text: '-', name_hash: null }, null, 'ทุกบิล', [`ไม่มีแชทเข้ามาที่ระบบเลยตั้งแต่ ${bkk(last.at)} น. — webhook ของ Meta อาจหลุด สรุปที่พิมพ์ช่วงนี้ระบบยังไม่เห็น เปิดร่างเองไปก่อน แล้วแจ้งเบนซ์`]);
   }
@@ -383,6 +467,13 @@ export async function cronSweep(env: AutoEnv): Promise<void> {
  */
 export async function recordMisses(env: AutoEnv, misses: StoredNote[]): Promise<number> {
   if (!misses.length) return 0;
+  // Page two's, while its bills are still done by hand: listed with the dry run, nobody is called.
+  const second = await secondPsidsOf(env.DB, misses.map((m) => m.psid));
+  if (second.size && (await loadPage2(env.DB)).fill !== 'on') {
+    for (const m of misses.filter((x) => second.has(x.psid))) await saveDry(env.DB, { mid: m.mid, kind: 'fill', psid: m.psid, at: m.at, ok: false, value: null, detail: `อ่านสรุปไม่ออก: ${m.text.replace(/\s+/g, ' ').slice(0, 200)}` });
+    misses = misses.filter((x) => !second.has(x.psid));
+    if (!misses.length) return 0;
+  }
   const { results: known } = await env.DB.prepare('SELECT mid FROM note_misses WHERE mid IN (SELECT value FROM json_each(?))').bind(JSON.stringify(misses.map((m) => m.mid))).all<{ mid: string }>();
   const seen = new Set(known.map((k) => k.mid));
   const fresh = misses.filter((m) => !seen.has(m.mid));

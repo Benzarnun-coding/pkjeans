@@ -13,9 +13,10 @@
 
 import { bkkDate } from './conversionStore.ts';
 import { call, type P365Env } from './p365fill.ts';
+import { isSecondPsid } from './page2.ts';
 import { effectivePage, loadSplit, signOf } from './pageSplit.ts';
 
-export interface CapiEnv extends P365Env { DB: D1Database; META_ACCESS_TOKEN?: string; META_API_VERSION?: string }
+export interface CapiEnv extends P365Env { DB: D1Database; META_PAGE_ID_2?: string; META_ACCESS_TOKEN?: string; META_API_VERSION?: string }
 export type CapiMode = 'off' | 'test' | 'live';
 export interface CapiConfig { mode: CapiMode; dataset_id: string; test_code: string; live_from: string; last_sync: string }
 
@@ -93,6 +94,9 @@ export function purchaseEvent(o: DetailOrder, pageId: string): PurchaseEvent {
 
 /** Meta only hears about the main page's sales: page two's bills (by sign or by hand) and ones marked unknown are never sent. */
 export async function notMainPage(db: D1Database, no: number, createdAt: string, bill?: unknown): Promise<boolean> {
+  // Someone who chats with page two (page2.ts) is never the main page's customer, whatever the split switch says.
+  const fbid = (bill as { customer_fbid?: string | null } | undefined)?.customer_fbid;
+  if (fbid && (await isSecondPsid(db, fbid))) return true;
   const split = await loadSplit(db);
   if (!split.on) return false;
   const date = bkkDate(0, Date.parse(createdAt));

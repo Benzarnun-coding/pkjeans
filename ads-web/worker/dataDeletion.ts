@@ -9,7 +9,7 @@ import { audit } from './db.ts';
 
 export const DELETION_KEY = 'data_deletions';
 /** Every table that keeps a customer's id. A new table with a psid column goes here the same day. */
-export const PERSON_TABLES = ['ad_referrals', 'order_notes', 'chat_messages', 'meta_purchases', 'note_purchases', 'note_misses', 'service_cases'] as const;
+export const PERSON_TABLES = ['ad_referrals', 'order_notes', 'chat_messages', 'meta_purchases', 'note_purchases', 'note_misses', 'service_cases', 'page2_dry', 'second_psids'] as const;
 
 export interface DeletionRecord { code: string; at: string; rows: number }
 

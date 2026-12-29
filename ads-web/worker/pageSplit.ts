@@ -11,6 +11,7 @@
 // every fetch either way.
 
 import { sumPurchases } from '../../ads-engine/src/meta.ts';
+import { isSecondPsid } from './page2.ts';
 
 export type ShopPage = 'main' | 'second' | 'unknown';
 export const PAGES: ShopPage[] = ['main', 'second', 'unknown'];
@@ -49,8 +50,8 @@ export function signOf(d: unknown, path = ''): { sign: string; field: string } |
   return null;
 }
 
-/** The page of a bill as Page365 returns it. */
-export const pageOfBill = (d: { customer_fbid?: string | null }): ShopPage => (signOf(d) ? 'second' : d.customer_fbid ? 'main' : 'unknown');
+/** The page of a bill as Page365 returns it. `second`: customers known to chat with page two (page2.ts), so a bill without the sign is still theirs. */
+export const pageOfBill = (d: { customer_fbid?: string | null }, second?: Set<string>): ShopPage => (signOf(d) || (d.customer_fbid && second?.has(d.customer_fbid)) ? 'second' : d.customer_fbid ? 'main' : 'unknown');
 
 /** The page a stored bill counts under: a person's choice, else what the bill showed, else unknown. */
 export function effectivePage(split: SplitState, date: string, row: { auto_page?: string | null; manual_page?: string | null } | null | undefined): ShopPage {
@@ -151,7 +152,7 @@ export async function fillPages(db: D1Database, get: Get, autoBy: string, budget
     const d = await get<{ customer_fbid?: string | null; user?: { name?: string | null } | null } | null>(`orders/${id}.json`);
     used++;
     have.delete(k); want.delete(k);
-    rows.push({ order_no: w.order_no, date: w.date, page: d ? pageOfBill(d) : 'unknown', opener: d?.user?.name?.trim() || '-' });
+    rows.push({ order_no: w.order_no, date: w.date, page: !d ? 'unknown' : d.customer_fbid && (await isSecondPsid(db, d.customer_fbid)) ? 'second' : pageOfBill(d), opener: d?.user?.name?.trim() || '-' });
   }
   // The whole list was read and these weren't on it (deleted in Page365): unknown, and not asked for again.
   if (end) for (const [k, w] of [...want]) if (!have.has(k)) { rows.push({ ...w, page: 'unknown', opener: '-' }); want.delete(k); }
@@ -245,28 +246,28 @@ export async function secondPageSpend(env: SecondSpendEnv, from: string, to: str
 }
 
 /** `active` = switched on right now, whatever the range (null = couldn't be read); `daily_budget` only for a switched-on one that has a daily budget */
-export interface SecondCampaign { id: string; name: string; spend: number; purchases: number; purchase_value: number; active: boolean | null; daily_budget: number | null }
+export interface SecondCampaign { /** the budget sits on the campaign itself, so it can be changed there */ own_budget?: boolean; id: string; name: string; spend: number; purchases: number; purchase_value: number; active: boolean | null; daily_budget: number | null }
 export interface SecondCampaigns { rows: SecondCampaign[] | null; error: string | null; status_error?: string }
 
 /** Page two's switched-on campaigns with their daily budget: the campaign's own, else its switched-on ad sets' added up. */
-async function secondActive(env: SecondSpendEnv): Promise<Map<string, { name: string; daily_budget: number | null }>> {
+async function secondActive(env: SecondSpendEnv): Promise<Map<string, { name: string; daily_budget: number | null; own: boolean }>> {
   const list = await readAccount(env, 'campaigns', { fields: 'id,name,daily_budget,adsets.limit(100){effective_status,daily_budget}', effective_status: JSON.stringify(['ACTIVE']), limit: '200' });
   const satang = (v: unknown) => Number(v) || 0;
   return new Map(list.map((c) => {
     const sum = satang(c.daily_budget) || (c.adsets?.data ?? []).reduce((t: number, a: any) => t + (a.effective_status === 'ACTIVE' ? satang(a.daily_budget) : 0), 0);
-    return [String(c.id), { name: String(c.name ?? ''), daily_budget: sum ? sum / 100 : null }];
+    return [String(c.id), { name: String(c.name ?? ''), daily_budget: sum ? sum / 100 : null, own: satang(c.daily_budget) > 0 }];
   }));
 }
 
 /**
- * Page two's campaigns that spent in the range or are switched on now, with Meta's own purchase figures (to look at only:
- * no rule runs on them). Switched-on ones first. If only the on/off read fails the figures still come, with `status_error`.
+ * Page two's campaigns that spent in the range or are switched on now, with Meta's own purchase figures (page2.ts runs the
+ * rules on them). Switched-on ones first. If only the on/off read fails the figures still come, with `status_error`.
  */
 export async function secondCampaigns(env: SecondSpendEnv, from: string, to: string): Promise<SecondCampaigns> {
   if (from > to) return { rows: [], error: null };
   if (env.DEV_MOCK_META === 'true') return { rows: null, error: 'โหมดทดลอง ไม่มีบัญชีแอดเพจสอง' };
   if (!env.META_ACCESS_TOKEN || !env.META_AD_ACCOUNT_ID_2) return { rows: null, error: 'ยังไม่ได้ตั้งบัญชีแอดเพจสอง' };
-  const key = `page2camp2:${from}:${to}`;
+  const key = `page2camp3:${from}:${to}`;
   const old = await env.DB.prepare('SELECT fetched_at, data FROM meta_cache WHERE key = ?').bind(key).first<{ fetched_at: string; data: string }>();
   if (old && Date.now() - Date.parse(old.fetched_at) < 5 * 60_000) return { rows: JSON.parse(old.data), error: null };
   try {
@@ -274,9 +275,9 @@ export async function secondCampaigns(env: SecondSpendEnv, from: string, to: str
       secondActive(env).catch((err: any) => String(err?.message ?? err).slice(0, 200))]);
     const live = typeof on === 'string' ? null : on;
     const rows: SecondCampaign[] = data.map((r) => ({ id: String(r.campaign_id), name: r.campaign_name ?? '', spend: round2(Number(r.spend) || 0), purchases: sumPurchases(r.actions), purchase_value: round2(sumPurchases(r.action_values)),
-      active: live && live.has(String(r.campaign_id)), daily_budget: live?.get(String(r.campaign_id))?.daily_budget ?? null })).filter((r) => r.spend > 0 || r.purchases > 0);
+      active: live && live.has(String(r.campaign_id)), daily_budget: live?.get(String(r.campaign_id))?.daily_budget ?? null, own_budget: live?.get(String(r.campaign_id))?.own ?? false })).filter((r) => r.spend > 0 || r.purchases > 0);
     const listed = new Set(rows.map((r) => r.id));
-    for (const [id, c] of live ?? []) if (!listed.has(id)) rows.push({ id, name: c.name, spend: 0, purchases: 0, purchase_value: 0, active: true, daily_budget: c.daily_budget });
+    for (const [id, c] of live ?? []) if (!listed.has(id)) rows.push({ id, name: c.name, spend: 0, purchases: 0, purchase_value: 0, active: true, daily_budget: c.daily_budget, own_budget: c.own });
     rows.sort((a, b) => Number(b.active) - Number(a.active) || b.spend - a.spend);
     if (typeof on === 'string') return { rows, error: null, status_error: on };
     await env.DB.prepare('INSERT INTO meta_cache (key, fetched_at, data) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET fetched_at = excluded.fetched_at, data = excluded.data').bind(key, new Date().toISOString(), JSON.stringify(rows)).run();

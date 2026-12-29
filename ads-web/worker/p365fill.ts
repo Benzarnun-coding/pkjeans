@@ -199,9 +199,14 @@ export function isPiaBillSku(sku: string): boolean {
   return PIA_BILL_SKUS.has(sku.toUpperCase().replace(/-\d+$/, ''));
 }
 
+/** "P2-สมชาย", also behind a ⛔ mark. */
+export const isP2Name = (name: string | null | undefined) => /^P2-/.test(bareName(name ?? ''));
+
 /** `inPia`: the first item is in พี่เปีย's (BB) stock → "PP-1234" instead of "PK-1234" (Moss, idea #38); out of stock → the SKU's own prefix.
  * `flag`: "⛔ขาดตำบล"/"⛔ขาดอำเภอ" in front while the address lacks it (addressFlag.ts, Benz 21 Dec). */
 export function billName(no: number, firstSku: string | null, name: string, inPia = false, flag = ''): string {
+  // Page two's bills keep their own name (Benz 2026-12-29: "P2-ชื่อเฟซบุ๊ก"); it is also what tells them apart.
+  if (isP2Name(name)) return `${flag ? `${flag} ` : ''}${bareName(name)}`;
   const wh = inPia ? 'PP' : (firstSku ?? '').split('-')[1]?.toUpperCase() ?? '';
   const prefix = wh ? `${wh === 'CN' ? 'C' : wh}-${String(no).slice(-4)} ` : '';
   return `${flag ? `${flag} ` : ''}${prefix}${bareName(name)}`;
@@ -284,7 +289,7 @@ export function draftAddress(d: P365Order): PlanAddress | null {
  * the note's total goes into the bill's discount, the way the team writes promos (3 × 199 + 50 − 98 = 549). The
  * note's total must match what the chat agreed. The address comes from Page365 if complete, else from the chat.
  */
-export async function planFill(env: FillEnv, note: { psid: string; at: string; text: string }, opts: { readAddress?: boolean; draft?: P365Order | null; substitutes?: Map<string, string> } = {}): Promise<FillPlan> {
+export async function planFill(env: FillEnv, note: { psid: string; at: string; text: string }, opts: { readAddress?: boolean; draft?: P365Order | null; substitutes?: Map<string, string>; /** page two's chat, read from the page: Page365 doesn't have it */ chat?: ChatMessage[] } = {}): Promise<FillPlan> {
   const parsed = parseOrderNote(note.text);
   const problems: string[] = [];
   const warnings: string[] = [];
@@ -293,7 +298,7 @@ export async function planFill(env: FillEnv, note: { psid: string; at: string; t
   const draft = opts.draft !== undefined ? opts.draft : await findDraft(env, note.psid, note.at);
   if (!draft) problems.push('ไม่เจอร่างบิลของลูกค้าคนนี้ใน Page365 (ยังไม่ได้เปิดร่าง หรือเปิดไปแล้ว)');
   else if (draft.items.length) problems.push(`ร่าง #${draft.no} มีสินค้าอยู่แล้ว ${draft.items.length} รายการ — ไม่ใส่ซ้ำ`);
-  const chat = draft?.conversation_id ? (await call<{ messages: ChatMessage[] }>(env, `conversations/${draft.conversation_id}.json`).catch(() => null))?.messages ?? [] : [];
+  const chat = opts.chat ? opts.chat : draft?.conversation_id ? (await call<{ messages: ChatMessage[] }>(env, `conversations/${draft.conversation_id}.json`).catch(() => null))?.messages ?? [] : [];
 
   const cache = new Map<string, { productId: number; variants: Variant[] } | null>();
   const lines: PlanLine[] = [];
@@ -411,7 +416,7 @@ export async function planFill(env: FillEnv, note: { psid: string; at: string; t
   }
   // No recipient name in the chat: the customer's Facebook name (Page365's customer name) is used (Benz 15 Oct).
   const pia = !!(env.DB && lines[0]?.sku && isPiaBillSku(lines[0].sku) && await piaHas(env.DB, lines[0].sku, lines[0].qty).catch(() => false));
-  const bill_name = draft ? billName(draft.no, lines[0]?.sku ?? null, address?.name || draft.customer_name || '', pia, addressFlag(address ?? draft.structural_address)) : null;
+  const bill_name = draft ? billName(draft.no, lines[0]?.sku ?? null, (!isP2Name(draft.customer_name) && address?.name) || draft.customer_name || '', pia, addressFlag(address ?? draft.structural_address)) : null;
   return { order: draft ? { id: draft.id, no: draft.no, stage: draft.stage } : null, lines, pia, payment: parsed.payment, shipping_id, shipping_option, subtotal, shipping, discount: Math.max(0, discount), total, chat_total, bill_name, address, problems, warnings, said, notes, ...(tambon_guess ? { tambon_guess } : {}) };
 }
 
@@ -474,7 +479,7 @@ export async function applyFill(env: FillEnv, note: { psid: string; at: string; 
   });
   const a = plan.address ? { ...plan.address, street: cleanStreet(plan.address.street, [plan.address.name, added.customer_name ?? ''], plan.address.phone) } : null;
   // No อำเภอ/ตำบล on the address the bill ends up with (ours, else Page365's own): ⛔ in front of the name (addressFlag.ts).
-  const name = billName(plan.order.no, plan.lines[0]?.sku ?? null, a?.name || added.customer_name || '', plan.pia, addressFlag(a ?? added.structural_address));
+  const name = billName(plan.order.no, plan.lines[0]?.sku ?? null, (!isP2Name(added.customer_name) && a?.name) || added.customer_name || '', plan.pia, addressFlag(a ?? added.structural_address));
   const customer = a ? {
     customer_name: name,
     customer_phone: a.phone,

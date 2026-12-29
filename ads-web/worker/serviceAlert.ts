@@ -8,7 +8,8 @@
 import { DISCORD_PERSONA } from '../../ads-engine/src/notify.ts';
 import type { ChatRow } from './chatLog.ts';
 import { idList } from './discord.ts';
-import { pageOf, type WebhookEnv } from './webhook.ts';
+import { pageFor, type WebhookEnv } from './webhook.ts';
+import { isSecondPsid } from './page2.ts';
 
 export interface ServiceEnv extends WebhookEnv {
   DISCORD_BOT_TOKEN?: string;
@@ -68,7 +69,7 @@ export function serviceMessage(c: { id: number; at: string; reason: string; text
 }
 
 /** Called for every webhook delivery: opens a case and posts it for each complaining customer without an open one. */
-export async function serviceAlerts(env: ServiceEnv & { DB: D1Database }, rows: ChatRow[], nameOf = (psid: string) => customerName(env, psid)): Promise<number> {
+export async function serviceAlerts(env: ServiceEnv & { DB: D1Database }, rows: ChatRow[], nameOf = async (psid: string) => { const n = await customerName(env, psid); return (await isSecondPsid(env.DB, psid)) ? `${n ?? 'ไม่ทราบชื่อ'} (เพจสอง)` : n; }): Promise<number> {
   if (!env.DISCORD_SERVICE_WEBHOOK_URL) return 0;
   const hits = new Map<string, { row: ChatRow; reason: string }>();
   for (const r of rows) {
@@ -100,7 +101,7 @@ export async function serviceAlerts(env: ServiceEnv & { DB: D1Database }, rows: 
  * Up to two requests (three without `page`).
  */
 export async function customerName(env: WebhookEnv, psid: string, page?: { id: string; token: string } | null): Promise<string | null> {
-  const pg = page ?? await pageOf(env);
+  const pg = page ?? await pageFor(env, psid);
   if (!pg) return null;
   const graph = `https://graph.facebook.com/${env.META_API_VERSION ?? 'v21.0'}`;
   const token = encodeURIComponent(pg.token);

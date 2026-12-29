@@ -170,7 +170,7 @@ export function CampaignDrawer({ c, data, window, preview, ideas, onClose, onRel
   );
 }
 
-function BudgetField({ id, name, value, disabled, onSave }: {
+export function BudgetField({ id, name, value, disabled, onSave }: {
   id: string; name: string; value: number; disabled: boolean; onSave: (id: string, name: string, from: number | null, amount: number) => Promise<boolean>;
 }) {
   const [v, setV] = useState(String(value));
