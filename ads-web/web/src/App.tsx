@@ -8,7 +8,8 @@ import { OrderNotesPage } from './OrderNotes.tsx';
 import { History, RunResult } from './History.tsx';
 import { IdeasPage } from './IdeasPage.tsx';
 import { when } from './fmt.ts';
-import { Overview } from './Overview.tsx';
+import { Overview, type SecondBoard } from './Overview.tsx';
+import type { PageView } from './pageView.ts';
 import { ProductsPage } from './ProductsPage.tsx';
 import { RulesPage, type RulesTarget } from './RulesPage.tsx';
 import { ALL, NONE, defaultStageTab, type StageTab } from './StageTabs.tsx';
@@ -50,6 +51,8 @@ export function App() {
   const [running, setRunning] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [second, setSecond] = useState<SecondBoard>({ data: null, preview: null, error: '' });
+  const [pageView, setPageView] = useState<PageView>('main');
   const [ideas, setIdeas] = useState<{ list: Idea[] | null; error: string; fetchedAt: string | null; loading: boolean }>({ list: null, error: '', fetchedAt: null, loading: false });
 
   // Ideas and the next-run preview come from the same cached Meta data, so they load after the overview.
@@ -81,9 +84,28 @@ export function App() {
     }
   }, [window, loadExtras]);
 
+  // Page two's board: its own ad account, read only when it is on screen.
+  const latest2 = useRef(0);
+  const loadSecond = useCallback(async (fresh = false) => {
+    const req = ++latest2.current;
+    if (pageView === 'main') return;
+    try {
+      const d = await api.overview(window, fresh, 'second');
+      if (req !== latest2.current) return;
+      setSecond((s) => ({ ...s, data: d, error: '' }));
+      const p = await api.preview('second').catch(() => null);
+      if (req === latest2.current) setSecond((s) => ({ ...s, preview: p }));
+    } catch (e: any) {
+      if (req === latest2.current) setSecond({ data: null, preview: null, error: e.message });
+    }
+  }, [window, pageView]);
+  // Another window's rows must not stay under the new one.
+  useEffect(() => { setSecond((s) => ({ ...s, data: null, error: '' })); }, [window]);
+  useEffect(() => { loadSecond(); }, [loadSecond]);
+
   useEffect(() => { load(); }, [load]);
-  const refresh = () => load(true, true);
-  const reload = useCallback(() => { load(false, true); }, [load]);
+  const refresh = () => { load(true, true); loadSecond(true); };
+  const reload = useCallback(() => { load(false, true); loadSecond(); }, [load, loadSecond]);
   // A snapshot only has some windows; don't sit on one it can't show.
   useEffect(() => {
     if (data?.snapshot && !data.snapshot.windows.includes(window)) setWindow(data.snapshot.windows[0]);
@@ -135,10 +157,11 @@ export function App() {
     scrollTo({ top: 0 });
   };
   const editingSection = data?.sections.find((s) => s.id === editing);
-  const openCampaign = data?.campaigns.find((c) => c.id === openId);
+  const openMain = data?.campaigns.find((c) => c.id === openId);
+  const openCampaign = openMain ?? second.data?.campaigns.find((c) => c.id === openId);
   const openRules = (t: RulesTarget) => {
     // Open the rules tab on the stage tab that holds the target, so it's on screen.
-    const stageOf = t.kind === 'stage' ? t.id : (data?.campaigns.find((c) => c.id === t.id)?.stage_id ?? 'none');
+    const stageOf = t.kind === 'stage' ? t.id : ([...(data?.campaigns ?? []), ...(second.data?.campaigns ?? [])].find((c) => c.id === t.id)?.stage_id ?? 'none');
     setStageTab(stageOf);
     setRulesTarget(t);
     setOpenId(null);
@@ -197,6 +220,7 @@ export function App() {
             <Overview
               data={data} window={window} onWindow={setWindow} onReload={reload} onRefresh={refresh} onOpenRules={openRules}
               onOpenCampaign={setOpenId} stageTab={currentStageTab} onStageTab={setStageTab} preview={preview} ideas={ideas.list ?? []}
+              second={second} onPageView={setPageView}
             />
           </div>
         )}
@@ -209,7 +233,7 @@ export function App() {
         {tab === 'sales' && data && <SalesPage data={data} onOpenCampaign={setOpenId} />}
         {tab === 'chatlog' && <OrderNotesPage />}
         {tab === 'competitors' && data && <CompetitorsPage data={data} />}
-        {tab === 'rules' && data && <RulesPage data={data} target={rulesTarget} onTarget={(t) => { setRulesTarget(t); scrollTo({ top: 0 }); }} stageTab={currentStageTab === ALL ? NONE : currentStageTab} onStageTab={setStageTab} onReload={load} />}
+        {tab === 'rules' && data && <RulesPage data={second.data ? { ...data, campaigns: [...data.campaigns, ...second.data.campaigns] } : data} target={rulesTarget} onTarget={(t) => { setRulesTarget(t); scrollTo({ top: 0 }); }} stageTab={currentStageTab === ALL ? NONE : currentStageTab} onStageTab={setStageTab} onReload={load} />}
         {tab === 'products' && data && <ProductsPage data={data} onEdit={setEditing} onReload={load} onOpenCampaign={setOpenId} />}
         {tab === 'history' && <History stages={data?.stages ?? []} />}
         {tab === 'users' && <UsersPage />}
@@ -220,7 +244,7 @@ export function App() {
       {openCampaign && data && (
         <CampaignDrawer
           key={openCampaign.id}
-          c={openCampaign} data={data} window={window} preview={preview} ideas={ideas.list ?? []}
+          c={openCampaign} data={openMain ? data : second.data ?? data} window={window} preview={openMain ? preview : second.preview} ideas={ideas.list ?? []}
           onClose={() => setOpenId(null)} onReload={reload} onOpenRules={openRules} onIdea={actOnIdea} onEditSection={setEditing}
         />
       )}

@@ -57,6 +57,9 @@ function revive(data: string): any {
   return JSON.parse(data, (k, v) => ((k === 'cpa' || k === 'cost_per_message') && v === null ? Infinity : v));
 }
 
+/** Cache key prefix of page two's ad account */
+export const P2_CACHE = 'p2:';
+
 export class MetaCacheError extends Error {}
 
 /** Left out of every number (Benz 2026-11-02): the campaign a hijacked admin spent 51,157 on, 1 Nov. */
@@ -70,12 +73,14 @@ export function excludedIds(entities: Pick<Entity, 'id' | 'level' | 'campaign_id
   return out;
 }
 
-export async function loadMetaData(db: D1Database, meta: MetaLike, fresh: boolean): Promise<MetaData> {
+/** `prefix` keeps another ad account's cache apart (P2_CACHE for page two). */
+export async function loadMetaData(db: D1Database, meta: MetaLike, fresh: boolean, prefix = ''): Promise<MetaData> {
   const cacheable = !(meta instanceof MockMeta);
   const times: string[] = [];
   let warning: string | null = null;
 
-  async function cached<T>(key: string, kind: keyof typeof TTL_MS, load: () => Promise<T>): Promise<T> {
+  async function cached<T>(name: string, kind: keyof typeof TTL_MS, load: () => Promise<T>): Promise<T> {
+    const key = prefix + name;
     if (!cacheable) return load();
     const row = await db.prepare('SELECT fetched_at, data FROM meta_cache WHERE key = ?').bind(key).first<{ fetched_at: string; data: string }>();
     const age = row ? Date.now() - Date.parse(row.fetched_at) : Infinity;
@@ -86,7 +91,7 @@ export async function loadMetaData(db: D1Database, meta: MetaLike, fresh: boolea
     try {
       const value = await load();
       const at = new Date().toISOString();
-      if (key === 'entities' && row) await recordBudgetChanges(db, (revive(row.data) as { entities: Entity[] }).entities, (value as { entities: Entity[] }).entities, at);
+      if (name === 'entities' && row) await recordBudgetChanges(db, (revive(row.data) as { entities: Entity[] }).entities, (value as { entities: Entity[] }).entities, at);
       await db.prepare('INSERT INTO meta_cache (key, fetched_at, data) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET fetched_at = excluded.fetched_at, data = excluded.data')
         .bind(key, at, JSON.stringify(value)).run();
       times.push(at);
@@ -139,11 +144,16 @@ export async function loadMetaData(db: D1Database, meta: MetaLike, fresh: boolea
 
 /** After a manual change on Meta, update the cached entity list so the dashboard shows it without another Meta call. */
 export async function patchCachedEntity(db: D1Database, id: string, patch: Partial<Pick<Entity, 'status' | 'daily_budget'>>): Promise<void> {
-  const row = await db.prepare("SELECT data FROM meta_cache WHERE key = 'entities'").first<{ data: string }>();
-  if (!row) return;
-  const base = revive(row.data) as { account: string; entities: Entity[] };
-  for (const e of base.entities) if (e.id === id) Object.assign(e, patch);
-  await db.prepare("UPDATE meta_cache SET data = ? WHERE key = 'entities'").bind(JSON.stringify(base)).run();
+  for (const key of ['entities', `${P2_CACHE}entities`]) {
+    const row = await db.prepare('SELECT data FROM meta_cache WHERE key = ?').bind(key).first<{ data: string }>();
+    if (!row) continue;
+    const base = revive(row.data) as { account: string; entities: Entity[] };
+    const hit = base.entities.filter((e) => e.id === id);
+    if (!hit.length) continue;
+    for (const e of hit) Object.assign(e, patch);
+    await db.prepare('UPDATE meta_cache SET data = ? WHERE key = ?').bind(JSON.stringify(base), key).run();
+    return;
+  }
 }
 
 /** Budgets that differ between the previous and the new entity list were changed outside this dashboard. */

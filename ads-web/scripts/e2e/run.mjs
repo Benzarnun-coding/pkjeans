@@ -145,17 +145,28 @@ try {
     // Page two's account isn't mocked in the Worker: answer its one read here to see on/off, budget and the Meta label.
     const row = (id, name, spend, active, daily_budget) => ({ id, name, spend, purchases: 1, purchase_value: 299, active, daily_budget, own_budget: daily_budget !== null, stage_id: null });
     await page.route('**/api/page-two?*', (r) => r.fulfill({ json: { on: true, since: '2026-12-15', from: '2026-12-29', to: '2026-12-29', error: null, status_error: null, campaigns: [row('1', 'P2 on', 20, true, 50), row('2', 'P2 off', 30, false, null)] } }));
+    const cards = await (await page.request.get(`${base}/api/overview?window=today`)).json();
+    const like = (id, name, status, spend) => ({ ...cards.campaigns[0], id, name, status, stage_id: null, mode: 'stage', daily_budget: 50, adsets: [], metrics: { ...cards.campaigns[0].metrics, spend, purchases: 1, purchase_value: 299 } });
+    await page.route('**/api/overview?*page=second*', (r) => r.fulfill({ json: { ...cards, campaigns: [like('1', 'P2 on', 'ACTIVE', 20), like('2', 'P2 off', 'PAUSED', 30)], last_run: { run_at: '2026-12-29T13:00:00Z', summary: 'P2 run', dry_run: false } } }));
+    await page.route('**/api/preview?page=second', (r) => r.fulfill({ json: { dry_run: false, kill_switch: false, items: [], notes: [], breakevens: null } }));
     await page.reload();
     await visible('.meta-line:has-text("เพจสอง 1")');
     await page.click('.page-switch button:has-text("เพจสอง")');
-    await visible('h2:has-text("แคมเปญเพจสอง เปิดอยู่ 1 ตัว")');
-    await visible('tr:has-text("P2 on"):has-text("เปิดอยู่") .budget-field input[value="50"]');
+    // The same tabs and table as the main page, with page two's campaigns only.
+    await page.click('.stage-tab:has-text("ทุกกลุ่มรวมกัน")');
+    await visible('.meta-line:has-text("P2 run")');
+    await visible('.tr.campaign:has-text("P2 on")');
+    await visible('.tr.campaign.paused:has-text("P2 off")');
+    if (await page.locator('.tr.campaign').count() !== 2) throw new Error("another page's campaigns are in page two's table");
+    await page.click('.tr.campaign:has-text("P2 on") .name-link');
+    await visible('.budget-field input[value="50"]');
+    await page.keyboard.press('Escape');
     // A stage picked for a page-two campaign is saved (the board's own read is answered above, so look at the request).
     const pick = page.waitForResponse((r) => r.url().includes('/api/bulk/stage'));
-    await page.selectOption('tr:has-text("P2 on") select', { index: 1 });
+    await page.check('[aria-label="เลือก P2 on"]');
+    await page.selectOption('[aria-label="ย้ายไปกลุ่ม"]', { index: 1 });
     await page.click('.dialog-actions button:has-text("ย้าย")');
     if (!(await pick).ok()) throw new Error('stage not saved');
-    await visible('tr:has-text("P2 off"):has-text("หยุดอยู่")');
     await page.click('[aria-label="ช่วงเวลา"] button:has-text("วันนี้")');
     await visible('.meta-count:has-text("Meta นับ")');
     if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/second-today.png`, fullPage: true });
@@ -170,7 +181,10 @@ try {
     await visible('.kpi:has-text("ออเดอร์ · บิล Page365"):has-text("96")');
     if (process.env.E2E_SHOTS) await page.screenshot({ path: `${process.env.E2E_SHOTS}/all-bills.png`, fullPage: true });
     await page.unroute('**/api/today-bills');
+    await visible('.tr.campaign:has-text("P2 on"):has-text("เพจสอง")');
     await page.unroute('**/api/page-two?*');
+    await page.unroute('**/api/overview?*page=second*');
+    await page.unroute('**/api/preview?page=second');
     await page.click('.page-switch button:has-text("รวม")');
   });
 

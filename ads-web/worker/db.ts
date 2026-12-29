@@ -249,8 +249,8 @@ export async function insertRun(db: D1Database, run: { run_at: string; trigger: 
 }
 
 /** The latest run without its (large) report: the overview only shows when and what. */
-export async function lastRun(db: D1Database) {
-  const r = await db.prepare("SELECT run_at, summary, dry_run FROM runs WHERE trigger NOT LIKE 'page2%' ORDER BY id DESC LIMIT 1").first<{ run_at: string; summary: string; dry_run: number }>();
+export async function lastRun(db: D1Database, of: 'main' | 'second' = 'main') {
+  const r = await db.prepare("SELECT run_at, summary, dry_run FROM runs WHERE (trigger LIKE 'page2%') = ? ORDER BY id DESC LIMIT 1").bind(of === 'second' ? 1 : 0).first<{ run_at: string; summary: string; dry_run: number }>();
   return r ? [{ run_at: r.run_at, summary: r.summary, dry_run: r.dry_run === 1 }] : [];
 }
 

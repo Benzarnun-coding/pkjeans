@@ -3,7 +3,7 @@ import { api, parseRange, type GoalStatus, type PageTwo, type TodayBills, rangeW
 import { stageLabel, useCampaignActions } from './actions.tsx';
 import { baht, bahtRange, cvr, num, profitTone, roasTone, time, when } from './fmt.ts';
 import type { RulesTarget } from './RulesPage.tsx';
-import { PageTwoCampaigns, PagesCompare } from './PageBoards.tsx';
+import { PagesCompare } from './PageBoards.tsx';
 import { PageTabs } from './PageSplit.tsx';
 import { PAGE_LABEL, savePageView, savedPageView, type PageView } from './pageView.ts';
 import { thaiShortDate } from './purchase.ts';
@@ -25,7 +25,12 @@ interface Props {
   onStageTab: (t: StageTab) => void;
   preview: Preview | null;
   ideas: Idea[];
+  /** Page two's board and next run: the same shapes, its own ad account */
+  second: SecondBoard;
+  onPageView: (v: PageView) => void;
 }
+
+export interface SecondBoard { data: OverviewData | null; preview: Preview | null; error: string }
 
 type SortKey = 'spend' | 'value' | 'roas_desc' | 'roas_asc' | 'cvr' | 'cpa' | 'profit' | 'budget' | 'name';
 const SORT_LABEL: Record<SortKey, string> = {
@@ -34,10 +39,15 @@ const SORT_LABEL: Record<SortKey, string> = {
 
 const roasOf = (c: CampaignView) => (c.metrics && c.metrics.spend > 0 ? c.metrics.purchase_value / c.metrics.spend : null);
 
-export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRules, onOpenCampaign, stageTab, onStageTab, preview, ideas }: Props) {
+export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRules, onOpenCampaign, stageTab, onStageTab, preview, ideas, second, onPageView }: Props) {
   // One page's board or both. Page two's ads are read on their own: another ad account.
   const [picked, setPicked] = useState<PageView>(savedPageView);
-  const [two, setTwo] = useState<PageTwo | null>(null);
+  const [totals2, setTwo] = useState<PageTwo | null>(null);
+  // The board's own rows once they are here, so the cards and the table never disagree.
+  const board = second.data;
+  const two = useMemo<PageTwo | null>(() => (totals2?.on && board ? { ...totals2, error: null, status_error: null, campaigns: board.campaigns.map((c) => ({
+    id: c.id, name: c.name, spend: c.metrics?.spend ?? 0, purchases: c.metrics?.purchases ?? 0, purchase_value: c.metrics?.purchase_value ?? 0, active: c.status === 'ACTIVE',
+    daily_budget: c.daily_budget ?? c.adsets.reduce((a, s) => a + (s.status === 'ACTIVE' ? (s.daily_budget ?? 0) : 0), 0) })) } : totals2), [totals2, board]);
   useEffect(() => {
     let current = true;
     setTwo(null);
@@ -57,6 +67,7 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
   // While page two is still loading keep the chosen board rather than flashing the whole shop's numbers.
   const view: PageView = canSplit || (!two && !data.snapshot) ? picked : 'all';
   const choose = (v: PageView) => { setPicked(v); savePageView(v); };
+  useEffect(() => { onPageView(view); }, [view, onPageView]);
   const twoSum = (two?.on ? two.campaigns ?? [] : []).reduce((t, c) => ({ spend: t.spend + c.spend, purchases: t.purchases + c.purchases, value: t.value + c.purchase_value }), { spend: 0, purchases: 0, value: 0 });
   const twoMissing = view !== 'main' && (!two || (two.on && !two.campaigns));
   const mainSum = data.campaigns.reduce(
@@ -81,6 +92,11 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
   const twoOn = two?.on && two.campaigns && !two.status_error ? two.campaigns.filter((c) => c.active) : null;
   const twoBudget = (twoOn ?? []).reduce((t, c) => t + (c.daily_budget ?? 0), 0);
   const stage = data.stages.find((s) => s.id === stageTab) ?? null;
+  // The table under the tabs: this page's campaigns, or both pages' (each row then says which page).
+  const secondIds = useMemo(() => new Set(board?.campaigns.map((c) => c.id)), [board]);
+  const rows = view === 'main' ? data.campaigns : view === 'second' ? board?.campaigns ?? [] : [...data.campaigns, ...(board?.campaigns ?? [])];
+  const next = view === 'main' || !second.preview ? (view === 'second' ? null : preview) : view === 'second' || !preview ? second.preview : { ...preview, items: [...preview.items, ...second.preview.items] };
+  const waiting = view !== 'main' && totals2?.on && !board;
 
   return (
     <>
@@ -181,17 +197,21 @@ export function Overview({ data, window, onWindow, onReload, onRefresh, onOpenRu
         {data.last_run && <> · รันกฎล่าสุด {when(data.last_run.run_at)} — {data.last_run.summary}</>}
       </p>}
 
-      {view === 'second' && twoOn && <p className="muted small meta-line">เปิดอยู่ {twoOn.length} แคมเปญ · งบรวม {baht(twoBudget)}/วัน</p>}
+      {view === 'second' && twoOn && <p className="muted small meta-line">เปิดอยู่ {twoOn.length} แคมเปญ · งบรวม {baht(twoBudget)}/วัน
+        {board?.last_run && <> · รันกฎล่าสุด {when(board.last_run.run_at)}{board.last_run.dry_run ? ' (ทดลอง)' : ''} — {board.last_run.summary}</>} · <a href="#settings">ตั้งค่าเพจสอง</a></p>}
 
-      {view !== 'main' && two?.on && two.campaigns && <PageTwoCampaigns two={two} stages={data.stages} guardrails={data.settings.guardrails} canEdit={!data.snapshot} onDone={() => { api.pageTwo(window).then(setTwo).catch(() => {}); }} />}
-      {view !== 'second' && <><StageTabs stages={data.stages} campaigns={data.campaigns} value={stageTab} onChange={onStageTab} withAll />
+      {waiting && (second.error
+        ? <p className="error">อ่านแคมเปญเพจสองไม่ได้ ({second.error})</p>
+        : <p className="muted small">กำลังอ่านแคมเปญเพจสอง…</p>)}
+      {(view !== 'second' || board) && <><StageTabs stages={data.stages} campaigns={rows} value={stageTab} onChange={onStageTab} withAll />
       <StageSection
         key={stageTab}
         stage={stageTab === NONE || stageTab === ALL ? null : stage}
         all={stageTab === ALL}
-        campaigns={campaignsIn(stageTab, data.campaigns)}
-        data={data}
-        preview={preview}
+        campaigns={campaignsIn(stageTab, rows)}
+        data={view === 'second' && board ? board : data}
+        secondIds={view === 'all' ? secondIds : null}
+        preview={next}
         ideas={ideas}
         onReload={onReload}
         onOpenRules={onOpenRules}
@@ -315,8 +335,8 @@ function Kpi({ label, value, sub, tone }: { label: string; value: string; sub?: 
   );
 }
 
-function StageSection({ stage, all, campaigns, data, preview, ideas, onReload, onOpenRules, onOpenCampaign }: {
-  stage: Stage | null; all: boolean; campaigns: CampaignView[]; data: OverviewData; preview: Preview | null; ideas: Idea[];
+function StageSection({ stage, all, campaigns, data, secondIds, preview, ideas, onReload, onOpenRules, onOpenCampaign }: {
+  stage: Stage | null; all: boolean; campaigns: CampaignView[]; data: OverviewData; secondIds: Set<string> | null; preview: Preview | null; ideas: Idea[];
   onReload: () => void; onOpenRules: (t: RulesTarget) => void; onOpenCampaign: (id: string) => void;
 }) {
   const [q, setQ] = useState('');
@@ -434,6 +454,7 @@ function StageSection({ stage, all, campaigns, data, preview, ideas, onReload, o
             onOpen={() => onOpenCampaign(c.id)}
             onStatus={(s) => actions.setStatus(c.id, c.name, s)}
             showStage={all}
+            second={secondIds?.has(c.id)}
           />
         ))}
         {list.length > 1 && <TotalsRow list={list} filtered={list.length !== campaigns.length} />}
@@ -509,9 +530,9 @@ function TotalsRow({ list, filtered }: { list: CampaignView[]; filtered: boolean
   );
 }
 
-function CampaignRow({ c, data, selected, onSelect, next, idea, onOpen, onStatus, showStage }: {
+function CampaignRow({ c, data, selected, onSelect, next, idea, onOpen, onStatus, showStage, second }: {
   c: CampaignView; data: OverviewData; selected: boolean; onSelect: () => void; next: PreviewItem[]; idea?: Idea;
-  onOpen: () => void; onStatus: (s: 'ACTIVE' | 'PAUSED') => Promise<void>; showStage?: boolean;
+  onOpen: () => void; onStatus: (s: 'ACTIVE' | 'PAUSED') => Promise<void>; showStage?: boolean; second?: boolean;
 }) {
   const m = c.metrics;
   const r = roasOf(c);
@@ -528,6 +549,7 @@ function CampaignRow({ c, data, selected, onSelect, next, idea, onOpen, onStatus
       <span className="cell-name">
         <button className="name-link" onClick={(e) => { e.stopPropagation(); onOpen(); }}>{c.name}</button>
         <span className="badges">
+          {second && <span className="badge">เพจสอง</span>}
           {next.map((n, i) => <span key={i} className="badge next" title={n.plan}><Icon name="clock" size={12} />{previewText(n, data.stages)}</span>)}
           {idea && <span className={`badge idea ${idea.severity}`} title={idea.detail}><Icon name="bulb" size={12} />{idea.title}</span>}
           {c.cost_source === 'product' && c.price_per_unit_min === null && <span className="badge warn" title="มีทุนแล้วแต่ไม่มีราคาขาย — กดชื่อแคมเปญ → ต้นทุน → แก้ต้นทุน ใส่ราคาเต็ม/ตัว">ยังไม่มีราคาขาย</span>}

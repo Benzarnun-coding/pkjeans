@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { excludedIds, friendlyD1Error, loadMetaData } from './metadata.ts';
+import { excludedIds, friendlyD1Error, loadMetaData, P2_CACHE, patchCachedEntity } from './metadata.ts';
 import { sqliteD1 } from './sqliteD1.ts';
 
 // Since ~13 Oct 2026 Meta's one-call daily report (time_increment=1) comes back almost empty while the plain
@@ -41,4 +41,14 @@ test('an excluded campaign is hidden with its ad sets, also once deleted, but sh
   assert.deepEqual([...excludedIds([c('x', 'PAUSED'), adset, c('y', 'ACTIVE')], ['x'])].sort(), ['a1', 'x']);
   assert.deepEqual([...excludedIds([c('y', 'ACTIVE')], ['x'])], ['x']);
   assert.deepEqual([...excludedIds([c('x', 'ACTIVE'), adset], ['x'])], []);
+});
+
+test("page two's account has its own cache, and a change lands in the account that has the campaign", async () => {
+  const { d1 } = sqliteD1('CREATE TABLE meta_cache (key TEXT PRIMARY KEY, fetched_at TEXT, data TEXT)');
+  const acct = (id: string) => ({ accountName: async () => id, listEntities: async () => [{ id, level: 'campaign', campaign_id: id, name: id, status: 'ACTIVE', daily_budget: 50, metrics: {} }] }) as any;
+  await loadMetaData(d1, acct('1'), false);
+  assert.equal((await loadMetaData(d1, acct('2'), false, P2_CACHE)).entities[0].id, '2');
+  await patchCachedEntity(d1, '2', { status: 'PAUSED' });
+  assert.equal((await loadMetaData(d1, acct('x'), false, P2_CACHE)).entities[0].status, 'PAUSED');
+  assert.equal((await loadMetaData(d1, acct('x'), false)).entities[0].status, 'ACTIVE');
 });

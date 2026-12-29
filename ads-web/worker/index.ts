@@ -29,7 +29,7 @@ import { makeTierResolver } from './costing.ts';
 import { loadUnitCosts, searchCatalogCodes } from './unitCosts.ts';
 import { bkkDate, loadConversionHours, lockedHourDays, saveConversionDay, syncConversionHours, txCosting, windowDates } from './conversionStore.ts';
 import { addCompetitorCheck, deleteCompetitor, deleteCompetitorAd, listCompetitors, saveCompetitor, saveCompetitorAd } from './competitors.ts';
-import { friendlyD1Error, friendlyMetaError, insertBudgetChanges, loadMetaData, MetaCacheError, patchCachedEntity, recentBudgetChanges, type MetaData } from './metadata.ts';
+import { friendlyD1Error, friendlyMetaError, insertBudgetChanges, loadMetaData, MetaCacheError, P2_CACHE, patchCachedEntity, recentBudgetChanges, type MetaData } from './metadata.ts';
 import { PRIVACY_HTML } from './privacy.ts';
 import { deletionStatusPage, handleDeletionCallback } from './dataDeletion.ts';
 import { autoDays, LATE_DAYS, LATE_DRY, LATE_LIVE, LATE_MAX_DAYS, LATE_SWITCH, lateAction, lateBills, lateDays, lateStep, newLateJob, type LateJob } from './lateBills.ts';
@@ -727,7 +727,7 @@ async function secondRun(env: Env, trigger: string, forceDry = false, capDay = f
   await recreditDates(env.DB, windowDates('last_14d'), 'second');
   const main = await loadSettings(env.DB);
   const report = await runAutomation(env, meta, { trigger: `page2:${trigger}`, dryRun: forceDry || cfg.rules !== 'on' || main.dry_run, second: { account: env.META_AD_ACCOUNT_ID_2!, max_total: cfg.max_total } });
-  if (!report.dry_run) await env.DB.prepare("DELETE FROM meta_cache WHERE key LIKE 'page2camp3:%'").run();
+  if (!report.dry_run) await env.DB.prepare("DELETE FROM meta_cache WHERE key LIKE 'page2camp3:%' OR key LIKE 'p2:%'").run();
   if (cfg.grow !== 'off') {
     // Real only when the rules acted for real too: a new ad nobody cuts would just spend.
     const live = cfg.grow === 'on' && !report.dry_run && !main.kill_switch && !report.errors.length;
@@ -932,7 +932,7 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
 
   if (method === 'GET' && path === '/api/overview') {
     const w = url.searchParams.get('window') as Window;
-    return json(await overview(env, parseView(w), url.searchParams.get('fresh') === '1'));
+    return json(await overview(env, parseView(w), url.searchParams.get('fresh') === '1', url.searchParams.get('page') === 'second' ? 'second' : 'main'));
   }
 
   // ---- sections ----
@@ -1035,7 +1035,8 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     const items = bulkItems(input?.items);
     const pct = Number(input?.pct);
     if (!Number.isFinite(pct) || pct === 0 || Math.abs(pct) > 100) throw new BadRequest('เปอร์เซ็นต์ต้องอยู่ระหว่าง −100 ถึง 100 และไม่เป็น 0');
-    const [{ meta, data }, { guardrails }] = await Promise.all([metaData(env), loadSettings(env.DB)]);
+    // Every campaign of one bulk change is on one page's account.
+    const [{ meta, data }, { guardrails }] = await Promise.all([metaDataOf(env, items[0].id), loadSettings(env.DB)]);
     const byId = new Map(data.entities.map((e) => [e.id, e]));
     const results: { id: string; name: string; from: number | null; to?: number; ok: boolean; message?: string }[] = [];
     let stopped = false;
@@ -1056,6 +1057,7 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
         results.push({ id, name, from, to, ok: false, message: friendlyMetaError(err) });
       }
     }
+    await env.DB.prepare("DELETE FROM meta_cache WHERE key LIKE 'page2camp3:%'").run();
     await auditMany(env.DB, user, 'meta.budget', results.filter((r) => r.ok).map((r) => ({ target: r.id, detail: { name: r.name, from: r.from, to: r.to, bulk_pct: pct } })));
     return json({ results });
   }
@@ -2138,11 +2140,11 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   if (method === 'GET' && (m = path.match(/^\/api\/campaigns\/(\d+)\/stats$/))) return json(await campaignStats(env, m[1]));
   if (method === 'GET' && path === '/api/preview') {
     const be = url.searchParams.get('breakeven');
-    return json(await preview(env, be === 'orders' || be === 'catalog' ? be : undefined));
+    return json(await preview(env, be === 'orders' || be === 'catalog' ? be : undefined, url.searchParams.get('page') === 'second' ? 'second' : 'main'));
   }
   if (method === 'GET' && (m = path.match(/^\/api\/campaigns\/(\d+)\/daily$/))) {
     const w = url.searchParams.get('window') as Window;
-    const { data } = await metaData(env);
+    const { data } = await metaDataOf(env, m[1]);
     if (!data.entities.some((e) => e.level === 'campaign' && e.id === m![1])) return json({ error: 'ไม่พบแคมเปญ' }, 404);
     const days = await data.daily(m[1], (['last_7d', 'last_14d', 'last_30d'] as Window[]).includes(w) ? w : 'last_14d').catch((err) => {
       throw new BadRequest(err instanceof MetaCacheError ? err.message : friendlyMetaError(err));
@@ -2154,7 +2156,7 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     return json({ posts });
   }
   if (method === 'GET' && (m = path.match(/^\/api\/campaigns\/(\d+)\/history$/))) {
-    const adsets = await metaData(env).then(({ data }) => data.entities.filter((e) => e.level === 'adset' && e.campaign_id === m![1]).map((e) => e.id)).catch(() => []);
+    const adsets = await metaDataOf(env, m[1]).then(({ data }) => data.entities.filter((e) => e.level === 'adset' && e.campaign_id === m![1]).map((e) => e.id)).catch(() => []);
     return json(await campaignHistory(env.DB, m[1], adsets));
   }
 
@@ -2490,13 +2492,24 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
 
 // ---- Meta data for the dashboard ----
 
-async function metaData(env: Env, fresh = false): Promise<{ meta: MetaLike; data: MetaData }> {
-  const meta = metaFor(env);
+type AdPage = 'main' | 'second';
+
+async function metaData(env: Env, fresh = false, of: AdPage = 'main'): Promise<{ meta: MetaLike; data: MetaData; of: AdPage }> {
+  const meta = of === 'second' ? metaFor2(env) : metaFor(env);
+  if (!meta) throw new BadRequest('ยังไม่ได้ตั้งบัญชีแอดเพจสอง');
   try {
-    return { meta, data: await loadMetaData(env.DB, meta, fresh) };
+    return { meta, data: await loadMetaData(env.DB, meta, fresh, of === 'second' ? P2_CACHE : ''), of };
   } catch (err) {
     throw new BadRequest(err instanceof MetaCacheError ? err.message : friendlyMetaError(err));
   }
+}
+
+/** The account a campaign is in: the main page's, else page two's. */
+async function metaDataOf(env: Env, campaignId: string) {
+  const main = await metaData(env);
+  if (!metaFor2(env) || main.data.entities.some((e) => e.id === campaignId)) return main;
+  const second = await metaData(env, false, 'second').catch(() => null);
+  return second?.data.entities.some((e) => e.id === campaignId) ? second : main;
 }
 
 /** Fresh copies of the cached entities with metrics for the given windows attached. */
@@ -2512,9 +2525,17 @@ async function withMetrics(data: MetaData, calls: (readonly [Level, Window])[]):
   return entities;
 }
 
-async function overview(env: Env, window: Window, fresh: boolean) {
+/** One page's board. Page two's (`of` second) is the same board on its own ad account, bills and runs, from the day the pages were split. */
+async function overview(env: Env, asked: Window, fresh: boolean, of: AdPage = 'main') {
+  let window = asked;
+  if (of === 'second') {
+    const split = await loadSplit(env.DB), d = windowDates(asked);
+    if (!split.on) throw new BadRequest('ยังไม่ได้เปิดแยกเพจ');
+    if (d[d.length - 1] < split.since) throw new BadRequest(`เพจสองมีข้อมูลตั้งแต่ ${split.since}`);
+    if (d[0] < split.since) window = `range:${split.since}:${d[d.length - 1]}` as Window;
+  }
   const [{ meta, data }, sections, stages, campaignSettings, costs, settings, runs] = await Promise.all([
-    metaData(env, fresh), loadSections(env.DB), loadStages(env.DB), loadCampaignSettings(env.DB), loadCosts(env.DB), loadSettings(env.DB), lastRun(env.DB),
+    metaData(env, fresh, of), loadSections(env.DB), loadStages(env.DB), loadCampaignSettings(env.DB), loadCosts(env.DB), loadSettings(env.DB), lastRun(env.DB, of),
   ]);
   const windows = [...new Set<Window>([window, ECONOMICS_WINDOW])];
   // Meta insights, stored hourly purchases and the real Page365 orders don't depend on each other: fetch together.
@@ -2523,10 +2544,10 @@ async function overview(env: Env, window: Window, fresh: boolean) {
     loadCampaignCosts(env.DB).then((r) => r.costs),
     withMetrics(data, [...windows.map((w) => ['campaign', w] as const), ['adset', window] as const]),
     // Order-by-order costing from stored hourly purchases (today's come live).
-    txContext(env, data, window),
+    txContext(env, data, window, of),
     loadUploads(env.DB, actualDates),
-    loadOrders(env.DB, actualDates),
-    loadAdjustments(env.DB, windowDates(window)),
+    loadOrders(env.DB, actualDates, of),
+    of === 'main' ? loadAdjustments(env.DB, windowDates(window)) : [],
   ]);
   // Known-wrong purchases (meta_adjustments) come off the viewed window's Meta figures before anything is shown.
   const adjusted = adjustCampaignMetrics(entities, window, windowDates(window), adj);
@@ -2605,7 +2626,8 @@ async function overview(env: Env, window: Window, fresh: boolean) {
   // Real orders (Page365 uploads) for the days in this window: the KPI card prefers these over the Meta estimate.
   // The whole shop (both pages, both ad accounts); campaign rows below only ever get main-page orders.
   let actual: null | ({ dates: number; covered: number } & ShopTotals & { by_page: Record<ShopPage, ShopTotals> | null }) = null;
-  if (actualDates.length) {
+  // Page two's own totals are in the main board's by_page.
+  if (actualDates.length && of === 'main') {
     const covered = actualDates.filter((d) => uploads.has(d));
     if (covered.length) {
       const os = actualOrders.filter((o) => covered.includes(o.date));
@@ -2628,8 +2650,8 @@ async function overview(env: Env, window: Window, fresh: boolean) {
   // Every day of the window uploaded: each campaign's profit is the Page365 orders credited to it − their Page365 cost and
   // fees − the campaign's spend, not Meta's tags (Benz 2026-10-27: on 26 Oct Meta tagged 257 orders, Page365 had 109).
   // Orders no campaign fits ("ไม่ทราบแอด") stay out of the campaign rows; they are in the real KPI card.
-  if (actual && actual.covered === actual.dates) {
-    const real = actualByCampaign(actualOrders.filter((o) => isMain(o) && uploads.has(o.date)), settings.order_fees);
+  if (of === 'main' ? actual && actual.covered === actual.dates : actualDates.length && actualDates.every((d) => uploads.has(d))) {
+    const real = actualByCampaign(actualOrders.filter((o) => (of === 'main' ? isMain(o) : o.page === 'second') && uploads.has(o.date)), settings.order_fees);
     for (const c of campaigns) {
       const r = real.get(c.id) ?? { orders: 0, revenue: 0, cost: 0, fees: 0, units: 0 };
       const p = r.revenue - r.cost - r.fees - (c.metrics?.spend ?? 0);
@@ -2703,8 +2725,8 @@ function breakevens(entities: Entity[], sections: Section[], settings: Map<strin
 const STAT_WINDOWS: Window[] = ['yesterday', 'last_3d', 'last_7d', 'last_30d'];
 
 async function campaignStats(env: Env, id: string) {
-  const [{ data }, sections, campaignSettings, costs, settings] = await Promise.all([
-    metaData(env), loadSections(env.DB), loadCampaignSettings(env.DB), loadCosts(env.DB), loadSettings(env.DB),
+  const [{ data, of }, sections, campaignSettings, costs, settings] = await Promise.all([
+    metaDataOf(env, id), loadSections(env.DB), loadCampaignSettings(env.DB), loadCosts(env.DB), loadSettings(env.DB),
   ]);
   const windows = [...new Set<Window>([...STAT_WINDOWS, ECONOMICS_WINDOW])];
   const entities = await withMetrics(data, windows.map((w) => ['campaign', w] as const));
@@ -2719,7 +2741,7 @@ async function campaignStats(env: Env, id: string) {
   const tiers = priced.tiers;
   const sheet = priced.source === 'sheet' && tiers.length ? { tiers } : null;
   const be = sheet ? tierEconomics(sheet.tiers, undefined).breakeven_roas : econ?.breakeven_roas;
-  const txs = new Map(await Promise.all(STAT_WINDOWS.map(async (w) => [w, await txContext(env, data, w)] as const)));
+  const txs = new Map(await Promise.all(STAT_WINDOWS.map(async (w) => [w, await txContext(env, data, w, of)] as const)));
   return {
     breakeven_roas: finiteOrNull(be),
     cost_source: sheet ? 'sheet' : econ?.cost_per_unit != null ? 'product' : null,
@@ -2889,11 +2911,12 @@ async function ideas(env: Env) {
 }
 
 /** What the next scheduled run would do, computed from cached data. Changes nothing on Meta or in D1. */
-async function preview(env: Env, breakevenSource?: BreakevenSource) {
-  const [{ data }, settings, state] = await Promise.all([metaData(env), loadSettings(env.DB), loadState(env.DB)]);
+async function preview(env: Env, breakevenSource?: BreakevenSource, of: AdPage = 'main') {
+  const [{ data }, settings, state, p2] = await Promise.all([metaData(env, false, of), loadSettings(env.DB), loadState(env.DB), of === 'second' ? loadPage2(env.DB) : null]);
+  if (p2) settings.guardrails = { ...settings.guardrails, max_total_daily_budget: p2.max_total };
   const entities: Entity[] = data.entities.map((e) => ({ ...e, metrics: {} }));
   const now = new Date();
-  const { plan, breakevens } = await planRun(env.DB, entities, (level, w) => data.insights(level, w), state, now, (w) => data.dailyAll(w), breakevenSource);
+  const { plan, breakevens } = await planRun(env.DB, entities, (level, w) => data.insights(level, w), state, now, (w) => data.dailyAll(w), breakevenSource, of);
   const [cs, shop] = await Promise.all([loadCampaignSettings(env.DB), shopBreakeven(env.DB, settings, now)]);
   spaceIncreases(plan.decisions, entities, state, now, settings.guardrails.increase_gap_hours ?? INCREASE_GAP_HOURS, settings.guardrails.free_increase_below ?? FREE_INCREASE_BELOW);
   const winners = provenWinners(entities, cs, (id) => breakevens?.get(id)?.be ?? shop, settings.guardrails.winner_max_daily_budget ?? WINNER_MAX_BUDGET);
@@ -2906,7 +2929,7 @@ async function preview(env: Env, breakevenSource?: BreakevenSource) {
     action: d.action.type, plan: d.plan, skipped_reason: d.skipped_reason ?? null,
   });
   return {
-    dry_run: settings.dry_run,
+    dry_run: settings.dry_run || (p2 !== null && p2.rules !== 'on'),
     kill_switch: settings.kill_switch,
     items: [...plan.decisions.map((d) => ({ ...pick(d), after: (d as any).after ?? null })), ...plan.moves.map((m) => ({ ...pick(m), action: 'move', move_to: m.move_to, after: null }))],
     notes: plan.notes,
@@ -2915,9 +2938,9 @@ async function preview(env: Env, breakevenSource?: BreakevenSource) {
 }
 
 /** Stored hourly purchases for a window's dates (today live from Meta), and how many of its days are covered. */
-async function txContext(env: Env, data: MetaData, window: Window) {
+async function txContext(env: Env, data: MetaData, window: Window, of: AdPage = 'main') {
   const dates = windowDates(window);
-  const { byCampaign, stored } = await loadConversionHours(env.DB, dates);
+  const { byCampaign, stored } = await loadConversionHours(env.DB, dates, of);
   let days = stored.size;
   const today = bkkDate(0);
   if (dates.includes(today)) {
@@ -2925,7 +2948,7 @@ async function txContext(env: Env, data: MetaData, window: Window) {
     if (live) {
       days += 1;
       // Today's live hours less the known-wrong purchases, like the stored days.
-      const fixed = subtractAdjustments(live.map((r) => ({ ...r, date: today })), await loadAdjustments(env.DB, [today]), 'purchase_value');
+      const fixed = subtractAdjustments(live.map((r) => ({ ...r, date: today })), of === 'main' ? await loadAdjustments(env.DB, [today]) : [], 'purchase_value');
       for (const r of fixed) byCampaign.set(r.campaign_id, [...(byCampaign.get(r.campaign_id) ?? []), { date: today, hour: r.hour, purchases: r.purchases, purchase_value: r.purchase_value }]);
     }
   }

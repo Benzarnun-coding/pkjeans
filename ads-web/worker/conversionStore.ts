@@ -52,11 +52,12 @@ export async function lockedHourDays(db: D1Database): Promise<Set<string>> {
 export type HourRow = { date: string; hour: string; purchases: number; purchase_value: number };
 
 /** Stored hours for the dates, per campaign, plus which of the dates are stored at all. */
-export async function loadConversionHours(db: D1Database, dates: string[]): Promise<{ byCampaign: Map<string, HourRow[]>; stored: Set<string> }> {
-  const adj = await loadAdjustments(db, dates);
+export async function loadConversionHours(db: D1Database, dates: string[], of: 'main' | 'second' = 'main'): Promise<{ byCampaign: Map<string, HourRow[]>; stored: Set<string> }> {
+  const t = of === 'second' ? '2' : '';
+  const adj = t ? [] : await loadAdjustments(db, dates);
   const [h, d] = await db.batch([
-    db.prepare('SELECT * FROM conversion_hours WHERE date IN (SELECT value FROM json_each(?))').bind(JSON.stringify(dates)),
-    db.prepare('SELECT date FROM conversion_days WHERE date IN (SELECT value FROM json_each(?))').bind(JSON.stringify(dates)),
+    db.prepare(`SELECT * FROM conversion_hours${t} WHERE date IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(dates)),
+    db.prepare(`SELECT date FROM conversion_days${t} WHERE date IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(dates)),
   ]);
   const byCampaign = new Map<string, HourRow[]>();
   // Known-wrong purchases (metaAdjust.ts) are taken out before the hours are used for costing.

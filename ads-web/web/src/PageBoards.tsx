@@ -1,12 +1,8 @@
-// The overview's two-page parts (worker/pageSplit.ts): both pages side by side, and page two's campaigns.
-// Page two's ads are switched, budgeted and put in a stage here; the rules run on them when page two's switch is on (worker/page2.ts).
+// The overview's two pages side by side (worker/pageSplit.ts). Their campaigns share one table, in Overview.tsx.
 
-import { stageLabel, useCampaignActions } from './actions.tsx';
-import type { CampaignView, Guardrails, OverviewActual, PageTotals, PageTwo, ShopPage, Stage, TodayBills } from './api.ts';
-import { BudgetField } from './CampaignDrawer.tsx';
+import type { OverviewActual, PageTotals, ShopPage, TodayBills } from './api.ts';
 import { baht, num } from './fmt.ts';
 import { PAGE_LABEL, type PageView } from './pageView.ts';
-import { StatusSwitch } from './ui.tsx';
 
 interface MetaSum { spend: number; purchases: number; value: number }
 
@@ -60,54 +56,6 @@ export function PagesCompare({ actual, main, second, bills, loading, onPick }: {
           </tbody>
         </table>
       </div>
-    </section>
-  );
-}
-
-const RULES_NOW = { off: 'กฎอัตโนมัติปิดอยู่', dry: 'กฎอัตโนมัติแค่ลองคิด ยังไม่แตะแอด', on: 'กฎอัตโนมัติทำงาน 08:00 และ 20:00' };
-
-export function PageTwoCampaigns({ two, stages, guardrails, canEdit, onDone }: { two: PageTwo; stages: Stage[]; guardrails: Guardrails; canEdit: boolean; onDone: () => void }) {
-  const actions = useCampaignActions({ stages, guardrails, readOnly: false, onDone });
-  const rows = two.campaigns ?? [];
-  const on = rows.filter((c) => c.active);
-  return (
-    <section className="card table-card">
-      <div className="table-card-head">
-        <div>
-          <h2>แคมเปญเพจสอง {two.status_error ? `${num(rows.length)} ตัว` : `เปิดอยู่ ${num(on.length)} ตัว`}</h2>
-          <p className="muted small">ค่าแอดและยอดตามที่ Meta นับในบัญชี PKjeans2 · {RULES_NOW[two.rules ?? 'dry']} <a href="#settings">ตั้งค่า</a></p>
-          {two.status_error && <p className="error">อ่านสถานะเปิด/ปิดและงบไม่ได้ ({two.status_error})</p>}
-        </div>
-      </div>
-      {rows.length === 0 ? <p className="muted small" style={{ padding: '0 18px 12px' }}>ไม่มีแคมเปญที่เปิดอยู่หรือใช้เงินในช่วงนี้</p> : (
-        <div className="table-wrap">
-          <table className="data-table">
-            <thead><tr><th>แคมเปญ</th><th>สถานะ</th><th>กลุ่ม</th><th className="num">งบ/วัน</th><th className="num">ใช้จ่าย</th><th className="num">ออเดอร์ (Meta)</th><th className="num">ยอดขาย (Meta)</th><th className="num">ค่าแอด/ออเดอร์</th><th className="num">ROAS</th></tr></thead>
-            <tbody>
-              {rows.map((c) => (
-                <tr key={c.id}>
-                  <td>{c.name}</td>
-                  <td style={{ whiteSpace: 'nowrap' }}>{c.active === null ? '–' : <>
-                    <StatusSwitch name={c.name} status={c.active ? 'ACTIVE' : 'PAUSED'} disabled={!canEdit} onToggle={(st) => actions.setStatus(c.id, c.name, st)} /> {c.active ? 'เปิดอยู่' : 'หยุดอยู่'}</>}</td>
-                  <td>{canEdit ? (
-                    <select value={c.stage_id ?? ''} aria-label={`กลุ่ม ${c.name}`} onChange={(e) => actions.moveStage([{ id: c.id, name: c.name, stage_id: c.stage_id ?? null } as CampaignView], e.target.value || null)}>
-                      <option value="">ยังไม่จัด</option>
-                      {stages.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
-                    </select>
-                  ) : stageLabel(stages, c.stage_id ?? null)}</td>
-                  <td className="num">{!c.daily_budget ? '–' : canEdit && c.own_budget ? <BudgetField id={c.id} name={c.name} value={c.daily_budget} disabled={false} onSave={actions.setBudget} />
-                    : <>{baht(c.daily_budget)}{c.own_budget === false && <div className="muted small">งบที่ชุดโฆษณา</div>}</>}</td>
-                  <td className="num">{baht(c.spend)}</td>
-                  <td className="num">{num(c.purchases)}</td>
-                  <td className="num">{baht(c.purchase_value)}</td>
-                  <td className="num">{c.purchases ? baht(c.spend / c.purchases) : '–'}</td>
-                  <td className="num">{c.spend ? num(c.purchase_value / c.spend, 2) : '–'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
     </section>
   );
 }
