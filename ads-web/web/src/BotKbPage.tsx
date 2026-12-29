@@ -9,8 +9,9 @@ import { useUi } from './ui.tsx';
 interface KbItem {
   id: number; created_at: string; kind: 'fix' | 'faq'; question: string; answer: string; rule: string | null;
   why: string | null; evidence: string | null; status: 'proposed' | 'approved' | 'rejected' | 'applied';
-  decided_by: string | null; decided_at: string | null; applied_at: string | null;
+  decided_by: string | null; decided_at: string | null; applied_at: string | null; page?: Pg;
 }
+type Pg = 'main' | 'second';
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, { method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -23,13 +24,14 @@ const STATUS: Record<KbItem['status'], string> = { approved: 'อนุมัต
 interface DocInfo { doc_id: string; live: boolean; has_key: boolean; sa_email: string; live_now: boolean; text: string }
 
 /** The Google Doc that Business AI reads: link, access check, the on/off switch and exactly what would be written. */
-function DocCard({ onChange }: { onChange: () => void }) {
+function DocCard({ page, onChange }: { page: Pg; onChange: () => void }) {
+  const q = page === 'second' ? '?page=second' : '';
   const { toast } = useUi();
   const [d, setD] = useState<DocInfo | null>(null);
   const [link, setLink] = useState('');
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const load = () => call<DocInfo>('GET', '/api/botkb/doc').then((r) => { setD(r); setLink(r.doc_id ? `https://docs.google.com/document/d/${r.doc_id}/edit` : ''); }).catch((e) => toast(e.message, 'bad'));
+  const load = () => call<DocInfo>('GET', `/api/botkb/doc${q}`).then((r) => { setD(r); setLink(r.doc_id ? `https://docs.google.com/document/d/${r.doc_id}/edit` : ''); }).catch((e) => toast(e.message, 'bad'));
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const run = async (f: () => Promise<string>) => {
     setBusy(true);
@@ -48,11 +50,11 @@ function DocCard({ onChange }: { onChange: () => void }) {
       </p>
       <div className="row wrap">
         <input style={{ flex: '1 1 220px', minWidth: 0 }} placeholder="ลิงก์ Google Doc" value={link} onChange={(e) => setLink(e.target.value)} />
-        <button className="ghost" disabled={busy} onClick={() => run(async () => { await call('PUT', '/api/botkb/doc', { doc_id: link }); return 'บันทึกลิงก์แล้ว'; })}>บันทึก</button>
-        <button className="ghost" disabled={busy || !d.doc_id} onClick={() => run(async () => { const r = await call<{ title: string; chars: number }>('POST', '/api/botkb/doc/check'); return `เปิด Doc ได้: "${r.title}" (${r.chars} ตัวอักษร)`; })}>ตรวจสิทธิ์</button>
+        <button className="ghost" disabled={busy} onClick={() => run(async () => { await call('PUT', `/api/botkb/doc${q}`, { doc_id: link }); return 'บันทึกลิงก์แล้ว'; })}>บันทึก</button>
+        <button className="ghost" disabled={busy || !d.doc_id} onClick={() => run(async () => { const r = await call<{ title: string; chars: number }>('POST', `/api/botkb/doc/check${q}`); return `เปิด Doc ได้: "${r.title}" (${r.chars} ตัวอักษร)`; })}>ตรวจสิทธิ์</button>
         <button disabled={busy || !d.doc_id || !d.has_key} onClick={() => {
           if (!d.live && !confirm('เปิดแล้วระบบจะเขียนทับทั้ง Doc ทันที และทุกครั้งที่กดอนุมัติ — บอทจะตอบลูกค้าตามนี้ เปิดเลยไหม?')) return;
-          run(async () => { const r = await call<{ live: boolean; sync: { items: number } | null }>('PUT', '/api/botkb/doc', { live: !d.live }); return r.live ? `เปิดแล้ว เขียน ${r.sync?.items ?? 0} ข้อลง Doc` : 'ปิดแล้ว'; });
+          run(async () => { const r = await call<{ live: boolean; sync: { items: number } | null }>('PUT', `/api/botkb/doc${q}`, { live: !d.live }); return r.live ? `เปิดแล้ว เขียน ${r.sync?.items ?? 0} ข้อลง Doc` : 'ปิดแล้ว'; });
         }}>{d.live ? 'ปิด' : 'เปิดเขียน Doc'}</button>
       </div>
       <button className="ghost small" onClick={() => setOpen(!open)}>{open ? 'ซ่อน' : 'ดู'}ข้อความที่จะอยู่ใน Doc</button>
@@ -91,18 +93,20 @@ export function BotKbApp() {
   useEffect(() => { document.title = 'คลังคำตอบบอท'; }, []);
   const { toast } = useUi();
   const [items, setItems] = useState<KbItem[] | null>(null);
-  const [paste, setPaste] = useState('');
+  const [pastes, setPastes] = useState({ main: '', second: '' });
+  const [pg, setPg] = useState<Pg>('main');
   const [tab, setTab] = useState<KbItem['status']>('approved');
   const [busy, setBusy] = useState(false);
-  const [docLive, setDocLive] = useState(false);
+  const [lives, setLives] = useState({ main: false, second: false });
+  const paste = pastes[pg], docLive = lives[pg];
   const [editing, setEditing] = useState<number | null>(null);
   const [repeats, setRepeats] = useState<Record<string, { n: number; last: string }>>({});
-  const load = () => call<{ items: KbItem[]; paste: string; doc_live: boolean; repeats: Record<string, { n: number; last: string }> }>('GET', '/api/botkb')
-    .then((r) => { setItems(r.items); setPaste(r.paste); setDocLive(r.doc_live); setRepeats(r.repeats ?? {}); }).catch((e) => toast(e.message, 'bad'));
+  const load = () => call<{ items: KbItem[]; paste: string; paste2: string; doc_live: boolean; doc_live2: boolean; repeats: Record<string, { n: number; last: string }> }>('GET', '/api/botkb')
+    .then((r) => { setItems(r.items); setPastes({ main: r.paste, second: r.paste2 }); setLives({ main: r.doc_live, second: r.doc_live2 }); setRepeats(r.repeats ?? {}); }).catch((e) => toast(e.message, 'bad'));
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const count = (s: KbItem['status']) => (items ?? []).filter((x) => x.status === s).length;
-  const shown = (items ?? []).filter((x) => x.status === tab);
+  const count = (s: KbItem['status']) => (items ?? []).filter((x) => x.status === s && (x.page ?? 'main') === pg).length;
+  const shown = (items ?? []).filter((x) => x.status === tab && (x.page ?? 'main') === pg);
   const decide = async (id: number, status: 'approved' | 'rejected' | 'proposed') => {
     try { await call('POST', `/api/botkb/${id}`, { status }); await load(); } catch (e: any) { toast(e.message, 'bad'); }
   };
@@ -119,7 +123,10 @@ export function BotKbApp() {
         <p className="muted small">อูนิเสนอจากแชทจริง (จันทร์/พฤหัส) · เบ้น/แม็กซ์อนุมัติ · {docLive ? 'ระบบเขียนลง Google Doc ที่ Business AI อ่านให้ทันที' : 'เฟียร์คัดลอกไปใส่ Meta Business Suite → Business AI ทุกวันจันทร์ แล้วกด "ใส่บอทแล้ว"'}</p>
       </header>
 
-      <DocCard onChange={load} />
+      <div className="segmented" role="group" aria-label="เพจ">
+        {([['main', 'เพจหลัก'], ['second', 'เพจสอง']] as const).map(([p, l]) => <button key={p} className={pg === p ? 'on' : ''} onClick={() => setPg(p)}>{l}</button>)}
+      </div>
+      <DocCard key={pg} page={pg} onChange={load} />
 
       <div className="segmented" role="tablist">
         {(['approved', 'proposed', 'applied', 'rejected'] as const).map((s) => (
@@ -135,7 +142,7 @@ export function BotKbApp() {
               <button onClick={copy}>คัดลอกทั้งหมด</button>
               <button className="ghost" disabled={busy} onClick={async () => {
                 setBusy(true);
-                try { const r = await call<{ applied: number }>('POST', '/api/botkb/applied'); toast(`บันทึกแล้ว ${r.applied} ข้อ`, 'ok'); await load(); } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
+                try { const r = await call<{ applied: number }>('POST', `/api/botkb/applied${pg === 'second' ? '?page=second' : ''}`); toast(`บันทึกแล้ว ${r.applied} ข้อ`, 'ok'); await load(); } catch (e: any) { toast(e.message, 'bad'); } finally { setBusy(false); }
               }}>ใส่บอทแล้ว</button>
             </div>
           </div>

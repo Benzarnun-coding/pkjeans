@@ -11,7 +11,10 @@ export interface KbItem {
   id: number; created_at: string; kind: 'fix' | 'faq'; question: string; answer: string; rule: string | null;
   why: string | null; evidence: string | null; status: 'proposed' | 'approved' | 'rejected' | 'applied';
   decided_by: string | null; decided_at: string | null; applied_at: string | null; message_id: string | null;
+  /** whose bot: the main page's or page two's (0091) */
+  page?: KbPage;
 }
+export type KbPage = 'main' | 'second';
 
 /** Who wrote a chat line: the customer, an admin (Meta inbox / Page365), Meta's bot, or the page (unknown app). */
 export function speaker(fromPage: number, senderApp: string | null, env: { CHAT_HUMAN_APP_IDS?: string; CHAT_BOT_APP_IDS?: string }): string {
@@ -73,22 +76,22 @@ export function parseRepeats(text: string, ids: number[]): Repeat[] {
     .filter((r) => ids.includes(r.ref) && !seen.has(r.ref) && seen.add(r.ref));
 }
 
-export async function existingQuestions(db: D1Database, exceptIds: number[] = []): Promise<string[]> {
-  const { results } = await db.prepare(`SELECT id, question FROM bot_kb WHERE status IN ('proposed','approved','applied') ORDER BY id DESC LIMIT 80`).all<{ id: number; question: string }>();
+export async function existingQuestions(db: D1Database, exceptIds: number[] = [], page: KbPage = 'main'): Promise<string[]> {
+  const { results } = await db.prepare(`SELECT id, question FROM bot_kb WHERE status IN ('proposed','approved','applied') AND page = ? ORDER BY id DESC LIMIT 80`).bind(page).all<{ id: number; question: string }>();
   return results.filter((r) => !exceptIds.includes(r.id)).map((r) => r.question);
 }
 
 /** Answers that were in the bot before `before` — the chats after it show whether the fix worked. */
-export async function fixedBefore(db: D1Database, before: string): Promise<KbItem[]> {
-  return (await db.prepare(`SELECT * FROM bot_kb WHERE status = 'applied' AND applied_at < ? ORDER BY id`).bind(before).all<KbItem>()).results;
+export async function fixedBefore(db: D1Database, before: string, page: KbPage = 'main'): Promise<KbItem[]> {
+  return (await db.prepare(`SELECT * FROM bot_kb WHERE status = 'applied' AND applied_at < ? AND page = ? ORDER BY id`).bind(before, page).all<KbItem>()).results;
 }
 
-export async function saveItems(db: D1Database, items: ReturnType<typeof parseItems>, status: 'proposed' = 'proposed'): Promise<KbItem[]> {
+export async function saveItems(db: D1Database, items: ReturnType<typeof parseItems>, status: 'proposed' = 'proposed', page: KbPage = 'main'): Promise<KbItem[]> {
   const at = new Date().toISOString();
   const out: KbItem[] = [];
   for (const it of items) {
-    const row = await db.prepare(`INSERT INTO bot_kb (created_at, kind, question, answer, rule, why, evidence, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`)
-      .bind(at, it.kind, it.question, it.answer, it.rule, it.why, it.evidence, status).first<KbItem>();
+    const row = await db.prepare(`INSERT INTO bot_kb (created_at, kind, question, answer, rule, why, evidence, status, page) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`)
+      .bind(at, it.kind, it.question, it.answer, it.rule, it.why, it.evidence, status, page).first<KbItem>();
     if (row) out.push(row);
   }
   return out;
@@ -99,16 +102,16 @@ export async function saveItems(db: D1Database, items: ReturnType<typeof parseIt
  * bot before the chats began (`fixed`) are listed with their number so the AI can report the bot still getting them
  * wrong (repeats) instead of proposing them again.
  */
-export async function proposeItems(env: AIEnv & { DB: D1Database }, mode: 'fix' | 'faq', transcriptText: string, customers: number, fixed: KbItem[] = []): Promise<{ items: KbItem[]; repeats: Repeat[]; input_tokens: number; output_tokens: number }> {
+export async function proposeItems(env: AIEnv & { DB: D1Database }, mode: 'fix' | 'faq', transcriptText: string, customers: number, fixed: KbItem[] = [], page: KbPage = 'main'): Promise<{ items: KbItem[]; repeats: Repeat[]; input_tokens: number; output_tokens: number }> {
   if (mode === 'faq') fixed = [];
-  const have = await existingQuestions(env.DB, fixed.map((f) => f.id));
+  const have = await existingQuestions(env.DB, fixed.map((f) => f.id), page);
   const user = [
     have.length ? `มีในคลังแล้ว:\n${have.map((q) => `- ${q}`).join('\n')}` : '',
     fixed.length ? `แก้แล้ว (อยู่ในบอทก่อนแชทชุดนี้):\n${fixed.map((f) => `#${f.id} ${f.question} → ${f.answer}${f.rule ? ` · กฎ: ${f.rule}` : ''}`).join('\n')}` : '',
     `แชท ${customers} คน:\n\n${transcriptText}`,
   ].filter(Boolean).join('\n\n');
-  const ai = await askAI(env, mode === 'faq' ? FAQ_SYSTEM : FIX_SYSTEM, user, 4000);
-  return { items: await saveItems(env.DB, parseItems(ai.text)), repeats: parseRepeats(ai.text, fixed.map((f) => f.id)), input_tokens: ai.input_tokens, output_tokens: ai.output_tokens };
+  const ai = await askAI(env, mode === 'faq' ? FAQ_SYSTEM : FIX_SYSTEM, page === 'second' ? `แชทชุดนี้เป็นของเพจสอง "Stm Shop" ใช้เฉพาะข้อมูลจากแชทนี้ ห้ามใช้ราคา/โปรของเพจอื่น\n\n${user}` : user, 4000);
+  return { items: await saveItems(env.DB, parseItems(ai.text), 'proposed', page), repeats: parseRepeats(ai.text, fixed.map((f) => f.id)), input_tokens: ai.input_tokens, output_tokens: ai.output_tokens };
 }
 
 /** Discord text for fixes the bot still gets wrong. */
@@ -124,7 +127,7 @@ export function repeatsText(repeats: Repeat[], fixed: KbItem[]): string {
 /** Discord message for one proposed fix, with its buttons. */
 export function kbMessage(it: KbItem, mention: string): { content: string; components: unknown[] } {
   const lines = [
-    `🛠 **แก้บอท #${it.id}** ${mention ? `คุณ ${mention} ` : ''}ช่วยดูหน่อยค่ะ`,
+    `🛠 **แก้บอท${it.page === 'second' ? 'เพจสอง' : ''} #${it.id}** ${mention ? `คุณ ${mention} ` : ''}ช่วยดูหน่อยค่ะ`,
     `❓ **ลูกค้า:** ${it.question}`,
     ...(it.why ? [`❌ **บอทพลาด:** ${it.why}${it.evidence ? ` · ${it.evidence}` : ''}`] : []),
     `✅ **บอทควรตอบ:** ${it.answer}`,
@@ -218,11 +221,11 @@ export async function editKb(db: D1Database, id: number, t: { question: string; 
 }
 
 /** Everything approved (or just these ids) is now in the bot. */
-export async function markApplied(db: D1Database, ids?: number[]): Promise<number> {
+export async function markApplied(db: D1Database, ids?: number[], page: KbPage = 'main'): Promise<number> {
   const at = new Date().toISOString();
   const r = ids
     ? await db.prepare(`UPDATE bot_kb SET status = 'applied', applied_at = ? WHERE status = 'approved' AND id IN (SELECT value FROM json_each(?))`).bind(at, JSON.stringify(ids)).run()
-    : await db.prepare(`UPDATE bot_kb SET status = 'applied', applied_at = ? WHERE status = 'approved'`).bind(at).run();
+    : await db.prepare(`UPDATE bot_kb SET status = 'applied', applied_at = ? WHERE status = 'approved' AND page = ?`).bind(at, page).run();
   return r.meta.changes ?? 0;
 }
 

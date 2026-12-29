@@ -16,6 +16,12 @@ export interface DigestData {
   done14: string[];
   images: { ai: number; people: number; cost: number };
   bills: { sent: number; failed: number };
+  /** Page two's own runs today (its launches, copies and cap are not in the lists above); null = it did not run for real */
+  second: SecondDigest | null;
+}
+export interface SecondDigest {
+  launched: string[]; copies: string[]; paused: string[]; moves: { name: string; from: string | null; to: string }[]; up: number; down: number;
+  totals: { before: number; after: number } | null; cap: { from: number; to: number } | null; held: string | null; bills: number;
 }
 
 const STAGE: Record<string, string> = { experiment: 'ทดลอง', testing: 'ทดสอบ', winning: 'ทำเงิน', retest: 'ทดสอบใหม่' };
@@ -36,10 +42,12 @@ export async function gatherDigest(db: D1Database, now = new Date()): Promise<Di
   ).bind(start, JSON.stringify(actions)).all<{ at: string; actor: string; action: string; target: string; detail: string | null }>()).results;
   const js = (s: string | null) => { try { return JSON.parse(s ?? '{}') ?? {}; } catch { return {}; } };
 
-  const [launchRows, copyRows, stageRows, capRows, doneRows, billRows, runs, imgs] = await Promise.all([
+  const [p2Rows, p2Bills, launchRows, copyRows, stageRows, capRows, doneRows, billRows, runs, imgs] = await Promise.all([
+    audit(['page2.ad', 'page2.cap']),
+    db.prepare('SELECT count(DISTINCT fill_order_no) n FROM order_notes WHERE filled_at >= ? AND fill_order_no IS NOT NULL AND psid IN (SELECT psid FROM second_psids)').bind(start).first<{ n: number }>().catch(() => null),
     audit(['grokad.launched']), audit(['campaign.copy']), audit(['campaign.stage']), audit(['settings.update']), audit(['grokad.done']),
     audit(['bill.sent', 'bill.send_failed']),
-    db.prepare('SELECT report FROM runs WHERE dry_run = 0 AND run_at >= ? ORDER BY run_at').bind(start).all<{ report: string }>().then((r) => r.results).catch(() => []),
+    db.prepare('SELECT trigger, report FROM runs WHERE dry_run = 0 AND run_at >= ? ORDER BY run_at').bind(start).all<{ trigger: string | null; report: string }>().then((r) => r.results).catch(() => []),
     db.prepare(`SELECT created_by, count(*) AS n FROM creative_candidates WHERE kind = 'image' AND created_at >= ? AND hook != 'real' GROUP BY created_by = 'ai'`).bind(start).all<{ created_by: string; n: number }>().then((r) => r.results).catch(() => []),
   ]);
 
@@ -48,48 +56,78 @@ export async function gatherDigest(db: D1Database, now = new Date()): Promise<Di
     const s = await db.prepare('SELECT code, caption_text FROM creative_sets WHERE id = ?').bind(Number(r.target)).first<{ code: string; caption_text: string | null }>().catch(() => null);
     launched.push({ set_id: r.target, code: s?.code ?? '', caption: String(s?.caption_text ?? '').split('\n').find((l) => l.trim())?.trim().slice(0, 90) ?? '', text: String(js(r.detail).text ?? '') });
   }
-  const copies: DigestData['copies'] = [];
+  const copies: (DigestData['copies'][number] & { second: boolean })[] = [];
   for (const r of copyRows) {
     const p = await db.prepare(`SELECT entity_name FROM proposals WHERE kind = 'dup' AND entity_id = ? ORDER BY created_at DESC LIMIT 1`).bind(r.target).first<{ entity_name: string }>().catch(() => null);
-    copies.push({ name: p?.entity_name ?? r.target, budget: Number(js(r.detail).budget) || null });
+    copies.push({ name: p?.entity_name ?? r.target, budget: Number(js(r.detail).budget) || null, second: js(r.detail).page === 'second' });
   }
-  const moves = stageRows.map((r) => { const d = js(r.detail); return { name: String(d.name ?? r.target), from: d.from ?? null, to: String(d.to ?? '') }; });
+  const moves = stageRows.map((r) => { const d = js(r.detail); return { second: d.page === 'second', name: String(d.name ?? r.target), from: d.from ?? null, to: String(d.to ?? '') }; });
 
-  // Rule runs: pauses, and each campaign's budget from its first "before" to its last "after" today.
-  const paused = new Set<string>();
-  const budgets = new Map<string, { name: string; before: number; after: number }>();
-  let firstBefore: number | null = null, lastAfter = 0;
-  for (const run of runs) {
-    let rep: any = {};
-    try { rep = JSON.parse(run.report); } catch { continue; }
-    if (rep.totals) {
-      if (firstBefore === null) firstBefore = Number(rep.totals.daily_budget_before) || 0;
-      lastAfter = Number(rep.totals.daily_budget_after) || 0;
-    }
-    for (const d of rep.decisions ?? []) {
-      if (!d.applied || d.skipped_reason) continue;
-      const name = d.entity?.name ?? d.entity?.id ?? '?';
-      if (d.action?.type === 'pause') paused.add(name);
-      const bf = d.before?.daily_budget, af = d.after?.daily_budget;
-      if (typeof bf === 'number' && typeof af === 'number' && bf !== af) {
-        const cur = budgets.get(d.entity.id);
-        budgets.set(d.entity.id, { name, before: cur?.before ?? bf, after: af });
-      }
-    }
-  }
+  const main = runChanges(runs.filter((r) => !r.trigger?.startsWith('page2')));
+  const secondRuns = runs.filter((r) => r.trigger?.startsWith('page2'));
+  const own = runChanges(secondRuns);
+  const second: SecondDigest | null = secondRuns.length ? {
+    launched: p2Rows.filter((r) => r.action === 'page2.ad').map((r) => `${js(r.detail).code} ชุด#${r.target} (${b(Number(js(r.detail).budget))} บาท/วัน)`),
+    copies: copies.filter((c) => c.second).map((c) => c.name), paused: own.paused, moves: own.moves,
+    up: own.budgets.filter((x) => x.after > x.before).length, down: own.budgets.filter((x) => x.after < x.before).length, totals: own.totals,
+    cap: p2Rows.filter((r) => r.action === 'page2.cap').map((r) => ({ from: Number(js(r.detail).from), to: Number(js(r.detail).to) })).pop() ?? null,
+    held: own.held, bills: p2Bills?.n ?? 0,
+  } : null;
   const capRow = capRows.filter((r) => r.actor === 'autopilot' || r.actor.startsWith('discord:')).map((r) => js(r.detail))
     .find((d) => d.before?.guardrails?.max_total_daily_budget !== d.after?.guardrails?.max_total_daily_budget);
   const ai = imgs.find((r) => r.created_by === 'ai')?.n ?? 0;
   const people = imgs.filter((r) => r.created_by !== 'ai').reduce((t, r) => t + r.n, 0);
   const costRows = await db.prepare(`SELECT detail FROM audit WHERE at >= ? AND action = 'studio.image.ai.made'`).bind(start).all<{ detail: string }>().then((r) => r.results).catch(() => []);
   return {
-    date, launched, copies, paused: [...paused], moves,
-    budgets: [...budgets.values()].filter((x) => x.before !== x.after),
-    totals: firstBefore === null ? null : { before: firstBefore, after: lastAfter }, cap: capRow ? { from: capRow.before.guardrails.max_total_daily_budget, to: capRow.after.guardrails.max_total_daily_budget } : null,
+    date, launched, copies: copies.filter((c) => !c.second).map(({ name, budget }) => ({ name, budget })), paused: main.paused,
+    moves: moves.filter((m) => !m.second).map(({ name, from, to }) => ({ name, from, to })),
+    budgets: main.budgets, totals: main.totals, second, cap: capRow ? { from: capRow.before.guardrails.max_total_daily_budget, to: capRow.after.guardrails.max_total_daily_budget } : null,
     done14: doneRows.map((r) => String(js(r.detail).text ?? r.target).slice(0, 120)),
     images: { ai, people, cost: costRows.reduce((t, r) => t + (Number(js(r.detail).cost) || 0), 0) },
     bills: { sent: billRows.filter((r) => r.action === 'bill.sent').length, failed: billRows.filter((r) => r.action === 'bill.send_failed').length },
   };
+}
+
+/** What a set of live runs did: pauses, stage moves, and each campaign's budget from its first "before" to its last "after". */
+function runChanges(runs: { report: string }[]) {
+  const paused = new Set<string>();
+  const budgets = new Map<string, { name: string; before: number; after: number }>();
+  const moves: { name: string; from: string | null; to: string }[] = [];
+  let before: number | null = null, after = 0, held: string | null = null;
+  for (const run of runs) {
+    let rep: any = {};
+    try { rep = JSON.parse(run.report); } catch { continue; }
+    held = rep.held ?? held;
+    if (rep.totals) {
+      if (before === null) before = Number(rep.totals.daily_budget_before) || 0;
+      after = Number(rep.totals.daily_budget_after) || 0;
+    }
+    for (const m of rep.moves ?? []) if (m.applied) moves.push({ name: String(m.entity?.name ?? m.entity?.id), from: m.move_from ?? null, to: String(m.move_to) });
+    for (const d of rep.decisions ?? []) {
+      if (!d.applied || d.skipped_reason) continue;
+      const name = d.entity?.name ?? d.entity?.id ?? '?';
+      if (d.action?.type === 'pause') paused.add(name);
+      const bf = d.before?.daily_budget, af = d.after?.daily_budget;
+      if (typeof bf === 'number' && typeof af === 'number' && bf !== af) budgets.set(d.entity.id, { name, before: budgets.get(d.entity.id)?.before ?? bf, after: af });
+    }
+  }
+  return { paused: [...paused], moves, budgets: [...budgets.values()].filter((x) => x.before !== x.after), totals: before === null ? null : { before, after }, held };
+}
+
+/** Page two's part of the digest, short: one line per thing that happened. */
+export function secondText(s: SecondDigest): string[] {
+  const names = (xs: string[]) => `${xs.slice(0, 5).join(', ')}${xs.length > 5 ? ` …และอีก ${xs.length - 5}` : ''}`;
+  const lines = [
+    ...(s.launched.length ? [`- 🆕 เปิดแอดทดสอบ: ${names(s.launched)}`] : []),
+    ...(s.copies.length ? [`- 🧬 คัดลอกแอดชนะ: ${names(s.copies)}`] : []),
+    ...(s.paused.length ? [`- ⏸ หยุด ${s.paused.length}: ${names(s.paused)}`] : []),
+    ...(s.moves.length ? [`- ↪ ย้ายกลุ่ม ${s.moves.length}: ${names(s.moves.map((m) => `${m.name} → ${st(m.to)}`))}`] : []),
+    ...(s.up || s.down ? [`- 💰 ปรับงบ เพิ่ม ${s.up} · ลด ${s.down}`] : []),
+    ...(s.cap ? [`- 📈 ขยายเพดานงบ ${b(s.cap.from)} → ${b(s.cap.to)}`] : []),
+    ...(s.held ? [`- 🛟 พักการลด/หยุดแอด: ${s.held}`] : []),
+    `- 🧾 เติมบิล P2 ${s.bills} ใบ${s.totals ? ` · งบรวม/วัน ${b(s.totals.after)}` : ''}`,
+  ];
+  return ['**เพจสอง (Stm Shop)**', ...lines];
 }
 
 /** The Discord text (≤ 2,000 characters; long lists are cut with "และอีก N"). Empty sections are left out. */
@@ -109,7 +147,10 @@ export function digestText(d: DigestData, mention = ''): string {
     `🧾 ส่งบิลให้ลูกค้าเอง ${d.bills.sent} ใบ${d.bills.failed ? ` · ส่งไม่สำเร็จ ${d.bills.failed}` : ''}`,
     'ดูภาพและแคปชันเต็มที่ https://pkjeans-ads.ads-web.workers.dev/studio/sets',
   ];
+  // Page two's part is kept whole; the main page's long lists are what gets cut.
+  const tail = d.second ? `\n${secondText(d.second).join('\n')}`.slice(0, 900) : '';
   let out = lines.join('\n');
-  if (out.length > 1990) out = `${out.slice(0, 1970)}\n…(ตัดเพราะยาวเกิน)`;
-  return out;
+  const room = 1990 - tail.length;
+  if (out.length > room) out = `${out.slice(0, room - 20)}\n…(ตัดเพราะยาวเกิน)`;
+  return out + tail;
 }

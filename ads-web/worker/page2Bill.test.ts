@@ -69,6 +69,16 @@ test('a second note within 2 hours never opens a second bill; no Facebook name �
   assert.equal(b.posts.length, 0);
 });
 
+test('a corrected summary goes into the bill the first one filled, never a second bill', async (t) => {
+  const item = { id: 1, name: '801/1 ยีนส์', note: null, price: 299, quantity: 1, variant: { id: 1, code: '8011-PK-MD-30', product_id: 1 } };
+  const { env, raw, posts, d1 } = shop(t, [order(500, { customer_name: 'P2-Somchai Jai', items: [item], total: 299 })]);
+  await markSecond(d1, ['S1']);
+  raw.exec("INSERT INTO meta_capi VALUES ('note_correction', 'on')");
+  raw.prepare("INSERT INTO order_notes (mid, psid, at, text, filled_at, fill_order_no) VALUES ('m0', 'S1', ?, '801/1 30', ?, 500)").run(new Date(Date.parse(NOW) - 600_000).toISOString(), NOW);
+  const r = await ensureDraft(env, NOTE);
+  assert.deepEqual([r.draft?.no, !!r.correct, r.why, posts.length], [500, true, undefined, 0]);
+});
+
 test('the chat comes oldest first, with who wrote and the photos', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ data: [{ messages: { data: [
     { message: 'cod 299', from: { id: PAGE2 }, created_time: '2026-12-29T08:35:29+0000' },

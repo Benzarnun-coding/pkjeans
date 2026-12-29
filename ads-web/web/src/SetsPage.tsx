@@ -18,10 +18,13 @@ interface GrokAd { set_id: number; code: string; status: string; campaign_id: st
 type GrokCfg = { budget: number; days: number; max_active: number; review: 'off' | 'dry' | 'on' };
 const GROK_STATUS: Record<string, string> = { graduated: '🎓 ผ่าน — อยู่กลุ่มทดสอบแล้ว', proposed: '⏳ รอแม็กซ์กดอนุมัติใน Discord', working: '⚙️ กำลังสร้าง', running: '🟢 กำลังยิง', done: '🏁 ครบกำหนด', failed: '❌ ลงไม่สำเร็จ', declined: '🚫 ไม่ลง', withdrawn: '↩️ ถอนแล้ว', stopped: '⏹ กฎหยุดแล้ว (ไม่ขาย)' };
 
+interface P2Row { set_id: number; status: string; picked_by: string | null }
+const P2_STATUS: Record<string, string> = { picked: 'รอเปิด', working: 'กำลังเปิด', running: 'เปิดแล้ว', failed: 'เปิดไม่สำเร็จ' };
+
 /** "(Grok)" test ads: what was proposed in #studio-training, what runs, what ended (worker/grokAds.ts). */
 type GateReject = { id: number; code: string; why: string };
 type ExternalGrok = { campaign_id: string; name: string; status: 'running' | 'done'; created_at: string; ends_at: string; result: string | null };
-function GrokAds({ rows, cfg, onRun, onSave, rejects = [], external = [] }: { rows: GrokAd[]; cfg: GrokCfg | null; onRun: () => void; onSave: (c: GrokCfg) => void; rejects?: GateReject[]; external?: ExternalGrok[] }) {
+function GrokAds({ rows, cfg, onRun, onSave, page2, onPick, rejects = [], external = [] }: { rows: GrokAd[]; page2: P2Row[]; onPick: (setId: number, on: boolean) => void; cfg: GrokCfg | null; onRun: () => void; onSave: (c: GrokCfg) => void; rejects?: GateReject[]; external?: ExternalGrok[] }) {
   const [edit, setEdit] = useState<GrokCfg | null>(null);
   useEffect(() => setEdit(cfg), [cfg]);
   const d = (x: string | null) => (x ? new Date(x).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', timeZone: 'Asia/Bangkok' }) : '');
@@ -41,11 +44,13 @@ function GrokAds({ rows, cfg, onRun, onSave, rejects = [], external = [] }: { ro
         <p className="muted small">"ทำจริง" = ตัวที่ค่าแอด ≥ 500, ออเดอร์จริง ≥ 3, ROAS จริง ≥ 1.5× จุดคุ้มทุนร้าน ถูกย้ายเข้ากลุ่มทดสอบ (กฎงบของกลุ่มนั้นเพิ่ม/ลดงบต่อเอง) · ตัวที่ครบ 5 วัน ค่าแอด ≥ 300 ไม่มีออเดอร์เลยถูกหยุดก่อนกำหนด · งบใหม่ใช้กับชุดที่เสนอหลังจากนี้ ชุดที่เปิดแล้วไม่เปลี่ยน</p>
       </details>}
       {!rows.length ? <p className="muted small">ยังไม่มี — ต้องมีแคปชันและภาพที่ผ่านของสินค้าเดียวกันก่อน</p> : (
-        <table className="small"><thead><tr><th>ชุด</th><th>สินค้า</th><th>สถานะ</th><th>ช่วง</th><th>ผล / หมายเหตุ</th></tr></thead><tbody>
-          {rows.map((g) => { const r = g.result ? JSON.parse(g.result) : null; return (
+        <table className="small"><thead><tr><th>ชุด</th><th>สินค้า</th><th>สถานะ</th><th>ช่วง</th><th>ผล / หมายเหตุ</th><th>เพจสอง</th></tr></thead><tbody>
+          {rows.map((g) => { const r = g.result ? JSON.parse(g.result) : null; const p = page2.find((x) => x.set_id === g.set_id); return (
             <tr key={g.set_id}><td>#{g.set_id}</td><td>{g.code}</td><td>{GROK_STATUS[g.status] ?? g.status}{g.decided_by ? ` · ${g.decided_by}` : ''}</td>
               <td>{g.launched_at ? `${d(g.launched_at)} – ${d(g.ends_at)}` : d(g.announced_at)}</td>
-              <td>{r ? `ค่าแอด ${r.spend} · ${r.real_roas !== undefined ? `จริง ${r.real_orders} ออเดอร์ ROAS ${r.real_roas} · ` : ''}Meta ${r.purchases} ออเดอร์ ROAS ${r.roas}` : g.error ?? (g.campaign_id ? `แคม ${g.campaign_id}` : '')}</td></tr>); })}
+              <td>{r ? `ค่าแอด ${r.spend} · ${r.real_roas !== undefined ? `จริง ${r.real_orders} ออเดอร์ ROAS ${r.real_roas} · ` : ''}Meta ${r.purchases} ออเดอร์ ROAS ${r.roas}` : g.error ?? (g.campaign_id ? `แคม ${g.campaign_id}` : '')}</td>
+              <td>{p ? <>{P2_STATUS[p.status] ?? p.status}{p.status === 'picked' && <> <button className="ghost small" onClick={() => onPick(g.set_id, false)}>ยกเลิก</button></>}</>
+                : ['proposed', 'running', 'done', 'graduated'].includes(g.status) ? <button className="ghost small" onClick={() => onPick(g.set_id, true)}>เปิดในเพจสอง</button> : ''}</td></tr>); })}
         </tbody></table>
       )}
       {external.length > 0 && <>
@@ -66,7 +71,8 @@ function GrokAds({ rows, cfg, onRun, onSave, rejects = [], external = [] }: { ro
 
 export function SetsApp() {
   useEffect(() => { document.title = 'ห้องจับคู่'; }, []);
-  const { toast } = useUi();
+  const { toast, confirm } = useUi();
+  const [page2, setPage2] = useState<P2Row[]>([]);
   const [sets, setSets] = useState<CreativeSet[]>([]);
   const [ready, setReady] = useState<Ready[] | null>(null);
   const [code, setCode] = useState('');
@@ -80,7 +86,17 @@ export function SetsApp() {
   const [rejects, setRejects] = useState<GateReject[]>([]);
   const [external, setExternal] = useState<ExternalGrok[]>([]);
   const [cfg, setCfg] = useState<GrokCfg | null>(null);
-  const load = () => call<{ sets: CreativeSet[]; ready: Ready[]; grok_ads: GrokAd[]; grok_cfg: GrokCfg; gate_rejects?: GateReject[]; grok_external?: ExternalGrok[] }>('GET', '/api/studio/sets').then((r) => { setExternal(r.grok_external ?? []); setSets(r.sets); setReady(r.ready); setGrok(r.grok_ads ?? []); setCfg(r.grok_cfg ?? null); setRejects(r.gate_rejects ?? []); if (!code && r.ready[0]) setCode(r.ready[0].code); }).catch((e) => toast(e.message, 'bad'));
+  /** The person sees the picture and the caption before it may run on page two. */
+  async function pick(setId: number, on: boolean) {
+    const s = sets.find((x) => x.id === setId);
+    if (on && !(await confirm({
+      title: `เปิดชุด #${setId} เป็นแอดทดสอบในเพจสอง?`, confirmLabel: 'เปิดในเพจสอง',
+      body: <>{s ? <><img src={pic(s.image_id)} alt="" style={{ maxWidth: '100%', maxHeight: 260 }} /><p className="small" style={{ whiteSpace: 'pre-line' }}>{s.caption_text}</p></> : <p>ไม่พบภาพของชุดนี้ในหน้านี้</p>}
+        <p className="small muted">เปิดในรอบกฎถัดไป (08:00 หรือ 20:00) รอบละ 1 ตัว พร้อมกันไม่เกิน 3 ตัว ในเพดานงบเพจสอง ใช้เงินจริงเมื่อ "โตเอง" เปิดทำจริง</p></>,
+    }))) return;
+    try { await call(on ? 'POST' : 'DELETE', `/api/page2/picks/${setId}`); toast(on ? 'เลือกแล้ว รอเปิดรอบถัดไป' : 'ยกเลิกแล้ว', 'ok'); await load(); } catch (e: any) { toast(e.message, 'bad'); }
+  }
+  const load = () => call<{ page2?: P2Row[]; sets: CreativeSet[]; ready: Ready[]; grok_ads: GrokAd[]; grok_cfg: GrokCfg; gate_rejects?: GateReject[]; grok_external?: ExternalGrok[] }>('GET', '/api/studio/sets').then((r) => { setExternal(r.grok_external ?? []); setPage2(r.page2 ?? []); setSets(r.sets); setReady(r.ready); setGrok(r.grok_ads ?? []); setCfg(r.grok_cfg ?? null); setRejects(r.gate_rejects ?? []); if (!code && r.ready[0]) setCode(r.ready[0].code); }).catch((e) => toast(e.message, 'bad'));
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setCap(null); setImg(null); setPassed(null);
@@ -112,7 +128,7 @@ export function SetsApp() {
         <p className="muted small">เอาแคปชันกับภาพที่<b>ผ่านกรรมการ</b>ใน <a href="/studio/train">ห้องฝึก</a> ของสินค้าเดียวกันมาประกอบเป็นโพสต์ · ผ่าน = แคปชันชนะมากกว่าแพ้ หรือกรรมการแก้แล้วให้ผ่าน; ภาพชนะ ≥ 1 ครั้ง ไม่แพ้มากกว่าชนะ และ AI ไม่ได้ตัดตก · AI เช็กว่าภาพกับแคปชันพูดเรื่องเดียวกัน (สินค้า ราคา โปร) · ชุดที่อนุมัติแล้วจะถูกเสนอในห้อง Discord studio-training ให้แม็กซ์กดลงแอดทดสอบ (Grok) ไม่มีอะไรไปถึง Meta ถ้าไม่มีคนกด · <a href="/studio-guide.pdf" target="_blank" rel="noreferrer">📖 คู่มือ (PDF)</a></p>
         <p className="small">รออนุมัติ {drafts.length} ชุด · อนุมัติแล้ว {approved.length} ชุด</p>
       </header>
-      <GrokAds rows={grok} cfg={cfg} rejects={rejects} external={external} onSave={(c) => call<{ grok_cfg: GrokCfg }>('POST', '/api/studio/ads-settings', c).then((r) => { setCfg(r.grok_cfg); toast('บันทึกแล้ว', 'ok'); }).catch((e) => toast(e.message, 'bad'))} onRun={() => { toast('กำลังตรวจ… (1–2 นาที)', 'info'); call('POST', '/api/studio/sets/run').then(() => { toast('ตรวจเสร็จ — ถ้ามีชุดผ่าน ข้อเสนอเด้งในห้อง studio-training แล้ว', 'ok'); load(); }).catch((e) => toast(e.message, 'bad')); }} />
+      <GrokAds rows={grok} page2={page2} onPick={pick} cfg={cfg} rejects={rejects} external={external} onSave={(c) => call<{ grok_cfg: GrokCfg }>('POST', '/api/studio/ads-settings', c).then((r) => { setCfg(r.grok_cfg); toast('บันทึกแล้ว', 'ok'); }).catch((e) => toast(e.message, 'bad'))} onRun={() => { toast('กำลังตรวจ… (1–2 นาที)', 'info'); call('POST', '/api/studio/sets/run').then(() => { toast('ตรวจเสร็จ — ถ้ามีชุดผ่าน ข้อเสนอเด้งในห้อง studio-training แล้ว', 'ok'); load(); }).catch((e) => toast(e.message, 'bad')); }} />
 
       <section className="card">
         <h2>ประกอบชุดใหม่</h2>

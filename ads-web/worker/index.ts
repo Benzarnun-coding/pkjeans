@@ -47,7 +47,7 @@ import { deleteMove, gosellCut, saveMoves, stockData, syncRoundStock, validateMo
 import { deletePurchase, findOrders, ledger, listPurchases, orderTerms, purchaseExtra, purchaseLines, savePayments, savePurchase, setMissing, validateMissing, validatePayments, validatePurchase } from './purchase.ts';
 import { applySync, catalogMeta, catalogRows, catalogSheetId, createWebSkus, deleteImage, deleteWebSku, discoverTabs, imageKey, imageResponse, parseSheetId, proxyImage, saveCatalogSheetId, saveAlias, saveImageLink, saveLabels, savePrices, saveSizeSuppliers, saveSuppliers, saveUploadedImage, sheetCsv, updateWebSku, validateSizeSuppliers, validateSync } from './catalog.ts';
 import { DISCORD_PERSONA, pushDiscord } from '../../ads-engine/src/notify.ts';
-import { chatDay, chatDayText, chatSummary, purgeChats, reRedactChats } from './chatLog.ts';
+import { chatDay, chatDayText, secondDayText, chatSummary, purgeChats, reRedactChats } from './chatLog.ts';
 import * as studio from './studio.ts';
 import * as trial from './playbookTrial.ts';
 import * as grokAds from './grokAds.ts';
@@ -55,10 +55,10 @@ import { loadTaskInputs, planTasks, TASK_LABEL, VARIABLES } from './grokTasks.ts
 import { loadLessons } from './realLessons.ts';
 import { brief, remindText, waitingToRemind } from './grokLoop.ts';
 import { aiEnabled, askAI, botErrors, botRateText, citeKey, INSIGHT_SYSTEM, insightPrompt, transcript, type Conversation } from './chatInsights.ts';
-import { editKb, fixedBefore, kbMessage, kbModal, rewriteKb, kbPasteText, listKb, markApplied, postBot, proposeItems, repeatsText, setKbStatus, speaker, type KbItem } from './botKb.ts';
+import { editKb, fixedBefore, kbMessage, kbModal, rewriteKb, kbPasteText, listKb, markApplied, postBot, proposeItems, repeatsText, setKbStatus, speaker, type KbItem, type KbPage } from './botKb.ts';
 import { checkDoc, docIdFrom, docLive, docText, loadDocSettings, saveDocSettings, serviceEmail, writeDoc } from './botKbDoc.ts';
 import { pollSecond } from './page2Poll.ts';
-import { growSecond, type GrowMeta } from './page2Grow.ts';
+import { growSecond, namesOther, realMer, type GrowMeta } from './page2Grow.ts';
 import { closeCase, customerName, serviceAlerts, servicePreview } from './serviceAlert.ts';
 import { familyStats, postIdeas, postIdeasText, spendForUploadedDays } from './postIdeas.ts';
 import { dayNet, goalLastDay, goalStatus, monthDates, nextCap, type DayNet, type GoalStatus } from './goal.ts';
@@ -93,7 +93,7 @@ import { shadowStats, shadowStep } from './noteShadow.ts';
 import { aiCostFacts, aiCostText } from './aiCost.ts';
 import { closeCase as closeBillCase, keyMatches, readClose, recentClosed } from './caseDone.ts';
 import { autoReadyMode, autoSendMode, readySweep, dryList as autoSendDry, WAIT_MIN as AUTO_SEND_WAIT } from './autoSend.ts';
-import { loadPage2, page2Id, page2Status, savePage2, MAIN_PSID } from './page2.ts';
+import { loadPage2, page2Id, page2Status, savePage2, MAIN_PSID, SECOND_PSID } from './page2.ts';
 import { connectSecond, secondConnected, nameHashes, pageOf, receiveWebhook, referralSummary, setupWebhook, verifyChallenge, webhookStatus } from './webhook.ts';
 import { BadRequest, validateWebCost, validateCampaignSetting, validateSection, validateSettings, validateStage } from './validate.ts';
 
@@ -232,6 +232,25 @@ async function postAdsDigest(env: Env): Promise<{ text: string; posted: boolean 
   return { text, posted };
 }
 
+/** Page two's week for the central brain; null when its rules aren't running for real. */
+async function secondBrainFacts(env: Env): Promise<brain.BrainFacts['second']> {
+  const cfg = await loadPage2(env.DB);
+  if (cfg.rules !== 'on') return null;
+  const spend = await secondPageSpend(env, bkkDate(7), bkkDate(1));
+  if (!spend.rows) return null;
+  const [m, orders, run, grow, tests] = await Promise.all([
+    realMer(env.DB, spend.rows), loadOrders(env.DB, windowDates('last_7d'), 'second').then((l) => l.filter((o) => o.page === 'second')),
+    env.DB.prepare("SELECT report FROM runs WHERE dry_run = 0 AND trigger LIKE 'page2%' ORDER BY run_at DESC LIMIT 1").first<{ report: string }>(),
+    env.DB.prepare("SELECT value FROM meta_capi WHERE key = 'page2_grow_last'").first<{ value: string }>(),
+    env.DB.prepare("SELECT count(*) n FROM page2_ads p JOIN campaigns c ON c.campaign_id = p.campaign_id WHERE p.status = 'running' AND coalesce(c.stage_id, 'experiment') = 'experiment'").first<{ n: number }>(),
+  ]);
+  return {
+    spend: Math.round(spend.rows.reduce((t, r) => t + r.spend, 0)), orders: orders.length, revenue: Math.round(orders.reduce((t, o) => t + o.total, 0)), mer: m.mer, days: m.days,
+    daily_now: Number(JSON.parse(run?.report ?? '{}').totals?.daily_budget_after) || null, cap: cfg.max_total, tests: tests?.n ?? 0,
+    notes: (JSON.parse(grow?.value ?? '{}').lines ?? []).slice(0, 5),
+  };
+}
+
 /** The central brain (brain.ts): the week's facts → Claude → bounded changes, a note in D1 and Discord. */
 async function runBrain(env: Env, trigger: string, opts: { dry?: boolean } = {}): Promise<{ plan: brain.BrainPlan; applied: string[]; text: string; facts: brain.BrainFacts }> {
   const since7 = new Date(Date.now() - 7 * 86_400_000).toISOString();
@@ -255,6 +274,7 @@ async function runBrain(env: Env, trigger: string, opts: { dry?: boolean } = {})
     tests: { running: await grokAds.testSlotsUsed(env.DB), slots: cfg.max_active, launched_7d: launched?.n ?? 0, graduated_7d: graduated?.n ?? 0,
       stopped_7d: stoppedRows.results.reduce((t, r) => { try { return t + (JSON.parse(r.detail).sets?.length ?? 0); } catch { return t; } }, 0) },
     budget: { total_daily_cap: settings.guardrails.max_total_daily_budget, daily_now: dailyNow },
+    second: await secondBrainFacts(env).catch((err) => { console.error('brain page two', err); return null; }),
     settings_now: { scale_mer: settings.goal.scale_mer, test_budget: cfg.budget, images_per_day: img.max_per_day },
     team_notes: notes.map((n) => `${n.author}: ${n.text.slice(0, 200)}`), last_brain: last?.text ?? null,
   };
@@ -796,7 +816,7 @@ export default {
     if (env.DEV_MOCK_META !== 'true') ctx.waitUntil(pollSecond(env).catch((err) => console.error('page two poll', err)));
     if (event.cron === COSTS_CRON) {
       ctx.waitUntil(studioImport(env).catch((err) => console.error('studio import', err)));
-      ctx.waitUntil(purgeChats(env.DB).then(() => sendChatReport(env, 'yesterday')).then(() => (aiEnabled(env) ? sendChatInsights(env, 'yesterday') : null)).catch((err) => console.error('chat report', err)));
+      ctx.waitUntil(purgeChats(env.DB).then(() => sendChatReport(env, 'yesterday')).then(() => (aiEnabled(env) ? sendChatInsights(env, 'yesterday').catch((err) => console.error('insights', err)).then(() => sendChatInsights(env, 'yesterday', 'second')) : null)).catch((err) => console.error('chat report', err)));
       ctx.waitUntil(loadSettings(env.DB).then((s) => Promise.all([
         s.sheet_id ? syncCosts(env.DB, s) : [],
         s.ads_cost_sheet_id ? syncCampaignCosts(env.DB, s) : null,
@@ -864,7 +884,7 @@ async function rulesRun(env: Env, morning: boolean, trigger: string): Promise<vo
     // Monday and Thursday morning: อูนิ's new-post ideas for Max (postIdeas.ts).
     .then(() => (morning && (day === 1 || day === 4) ? sendPostIdeas(env).catch((err) => console.error('ideas', err)) : null))
     // Monday and Thursday: อูนิ's fixes for Meta's Business AI, each with approve / reject buttons (botKb.ts).
-    .then(() => (morning && (day === 1 || day === 4) && aiEnabled(env) ? kbRound(env, 'fix').catch((err) => console.error('kb', err)) : null))
+    .then(() => (morning && (day === 1 || day === 4) && aiEnabled(env) ? kbRound(env, 'fix').catch((err) => console.error('kb', err)).then(() => kbRound(env, 'fix', 'second')).catch((err) => console.error('kb page two', err)) : null))
     // 20:00: how today is doing against the goal's daily pace.
     .then(() => (!morning ? eveningPace(env).catch((err) => console.error('pace', err)) : null))
     // 20:00, after the run: what changed in the ads today, for Max (adsDigest.ts).
@@ -1233,6 +1253,20 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     const cfg = await savePage2(env.DB, await body()).catch((err) => { throw new BadRequest(err.message); });
     await audit(env.DB, user, 'page2.settings', 'page2', { before, after: cfg });
     return json(cfg);
+  }
+  // A post a person picked for page two (/studio/sets): the next growth run opens it as a test ad, or takes the pick back.
+  if ((m = /^\/api\/page2\/picks\/(\d+)$/.exec(path)) && (method === 'POST' || method === 'DELETE')) {
+    const id = Number(m[1]);
+    if (method === 'DELETE') await env.DB.prepare('DELETE FROM page2_picks WHERE set_id = ?').bind(id).run();
+    else {
+      const set = await env.DB.prepare('SELECT code, caption_text FROM creative_sets WHERE id = ?').bind(id).first<{ code: string; caption_text: string }>();
+      if (!set) return json({ error: 'ไม่พบชุดนี้' }, 404);
+      if (await env.DB.prepare("SELECT 1 FROM page2_ads WHERE set_id = ? AND status != 'failed'").bind(id).first()) throw new BadRequest('ชุดนี้เปิดในเพจสองไปแล้ว');
+      if (namesOther(set.caption_text ?? '', set.code)) throw new BadRequest('แคปชันพูดถึงรุ่นอื่น แก้แคปชันก่อน');
+      await env.DB.prepare('INSERT OR IGNORE INTO page2_picks (set_id, picked_by, at) VALUES (?, ?, ?)').bind(id, user, new Date().toISOString()).run();
+    }
+    await audit(env.DB, user, method === 'POST' ? 'page2.pick' : 'page2.unpick', String(id), {});
+    return json({ ok: true });
   }
   if (path === '/api/page2/dry-run' && method === 'POST') {
     const report = await secondRun(env, `manual:${user}`, true);
@@ -1971,7 +2005,8 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   if (path === '/api/studio/playbook/pending' && method === 'GET') return json({ pending: await studio.pendingPlaybook(env.DB) });
   if ((m = /^\/api\/studio\/playbook\/(\d+)\/approve$/.exec(path)) && method === 'POST') { const b = await body(); await studio.approvePlaybook(env.DB, Number(m[1]), b?.text, user); await audit(env.DB, user, 'studio.playbook.approve', m[1], {}); return json({ ok: true }); }
   if (path === '/api/studio/seed-real' && method === 'POST') return json({ added: await studio.seedRealCaptions(env.DB) });
-  if (path === '/api/studio/sets' && method === 'GET') return json({ sets: await studio.listSets(env.DB), ready: await studio.readyProducts(env.DB), grok_ads: await grokAds.listGrokAds(env.DB), grok_external: await grokAds.listExternal(env.DB), grok_cfg: await grokAds.loadStudioAds(env.DB), gate_rejects: await grokAds.gateRejects(env.DB) });
+  if (path === '/api/studio/sets' && method === 'GET') return json({ sets: await studio.listSets(env.DB), ready: await studio.readyProducts(env.DB), grok_ads: await grokAds.listGrokAds(env.DB), page2: (await env.DB.prepare(`SELECT k.set_id, 'picked' AS status, k.picked_by FROM page2_picks k WHERE NOT EXISTS (SELECT 1 FROM page2_ads p WHERE p.set_id = k.set_id)
+    UNION ALL SELECT p.set_id, p.status, k.picked_by FROM page2_ads p LEFT JOIN page2_picks k ON k.set_id = p.set_id`).all()).results, grok_external: await grokAds.listExternal(env.DB), grok_cfg: await grokAds.loadStudioAds(env.DB), gate_rejects: await grokAds.gateRejects(env.DB) });
   if (path === '/api/studio/passed' && method === 'GET') return json(await studio.passedFor(env.DB, url.searchParams.get('code') ?? ''));
   if (path === '/api/studio/sets' && method === 'POST') { const set = await studio.createSet(env, await body(), user); await audit(env.DB, user, 'studio.set', String(set.id), {}); return json({ set }); }
   if ((m = /^\/api\/studio\/sets\/(\d+)$/.exec(path)) && method === 'PUT') { const b = await body(); await studio.decideSet(env.DB, Number(m[1]), b?.status, user); await audit(env.DB, user, 'studio.set.decide', m[1], { status: b?.status }); return json({ ok: true }); }
@@ -2010,35 +2045,38 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   if (path === '/api/botkb' && method === 'GET') {
     const items = await listKb(env.DB);
     const rep = await env.DB.prepare(`SELECT target id, count(*) n, max(at) last FROM audit WHERE action = 'botkb.repeat' GROUP BY target`).all<{ id: string; n: number; last: string }>();
-    return json({ items, repeats: Object.fromEntries(rep.results.map((r) => [r.id, { n: r.n, last: r.last }])), paste: kbPasteText(items.filter((x) => x.status === 'approved')), doc_live: await docLive(env) });
+    return json({ items, repeats: Object.fromEntries(rep.results.map((r) => [r.id, { n: r.n, last: r.last }])), paste: kbPasteText(items.filter((x) => x.status === 'approved' && x.page !== 'second')), doc_live: await docLive(env),
+      paste2: kbPasteText(items.filter((x) => x.status === 'approved' && x.page === 'second')), doc_live2: await docLive(env, 'second') });
   }
+  const kbPage: KbPage = url.searchParams.get('page') === 'second' ? 'second' : 'main';
   // The Google Doc Business AI reads (botKbDoc.ts). GET = switch + exactly what would be written (nothing sent).
   if (path === '/api/botkb/doc' && method === 'GET') {
-    const s = await loadDocSettings(env.DB);
-    return json({ ...s, has_key: !!env.GOOGLE_SA_KEY, sa_email: serviceEmail(env.GOOGLE_SA_KEY), live_now: await docLive(env), text: docText(await kbInBank(env.DB), thDate()) });
+    const s = await loadDocSettings(env.DB, kbPage);
+    return json({ ...s, has_key: !!env.GOOGLE_SA_KEY, sa_email: serviceEmail(env.GOOGLE_SA_KEY), live_now: await docLive(env, kbPage), text: docText(await kbInBank(env.DB, kbPage), thDate(), kbPage) });
   }
   if (path === '/api/botkb/doc' && method === 'PUT') {
     if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
     const b = (await body()) ?? {};
-    const cur = await loadDocSettings(env.DB);
+    const cur = await loadDocSettings(env.DB, kbPage);
     const next = { doc_id: b.doc_id === undefined ? cur.doc_id : docIdFrom(String(b.doc_id)), live: b.live === undefined ? cur.live : b.live === true };
     if (b.doc_id !== undefined && String(b.doc_id).trim() && !next.doc_id) throw new BadRequest('ลิงก์ Google Doc ไม่ถูกต้อง');
-    await saveDocSettings(env.DB, next);
+    if (next.doc_id && next.doc_id === (await loadDocSettings(env.DB, kbPage === 'second' ? 'main' : 'second')).doc_id) throw new BadRequest('Doc นี้เป็นของอีกเพจ ต้องใช้คนละไฟล์');
+    await saveDocSettings(env.DB, next, kbPage);
     await audit(env.DB, user, 'botkb.doc_settings', 'settings', { before: cur, after: next });
     // Switching on writes the bank once, so the Doc matches it from the start.
-    const sync = next.live && !cur.live ? await syncKbDoc(env, user) : null;
+    const sync = next.live && !cur.live ? await syncKbDoc(env, user, kbPage) : null;
     return json({ ...next, sync });
   }
   if (path === '/api/botkb/doc/check' && method === 'POST') {
-    try { return json(await checkDoc(env)); } catch (e) { throw new BadRequest((e as Error).message); }
+    try { return json(await checkDoc(env, kbPage)); } catch (e) { throw new BadRequest((e as Error).message); }
   }
   if (path === '/api/botkb/doc/sync' && method === 'POST') {
-    if (!(await docLive(env))) throw new BadRequest('ยังไม่ได้เปิดเขียน Google Doc');
-    return json(await syncKbDoc(env, user));
+    if (!(await docLive(env, kbPage))) throw new BadRequest('ยังไม่ได้เปิดเขียน Google Doc');
+    return json(await syncKbDoc(env, user, kbPage));
   }
   if (path === '/api/botkb/remind-test' && method === 'POST') return json({ discord: await kbReminder(env, true) });
-  if (path === '/api/botkb/applied' && method === 'POST') { const n = await markApplied(env.DB); await audit(env.DB, user, 'botkb.applied', 'bot_kb', { n }); return json({ applied: n }); }
-  if (path === '/api/botkb/generate' && method === 'POST') return json(await kbRound(env, url.searchParams.get('mode') === 'faq' ? 'faq' : 'fix'));
+  if (path === '/api/botkb/applied' && method === 'POST') { const n = await markApplied(env.DB, undefined, kbPage); await audit(env.DB, user, 'botkb.applied', 'bot_kb', { n }); return json({ applied: n }); }
+  if (path === '/api/botkb/generate' && method === 'POST') return json(await kbRound(env, url.searchParams.get('mode') === 'faq' ? 'faq' : 'fix', kbPage));
   const kbe = /^\/api\/botkb\/(\d+)\/text$/.exec(path);
   if (kbe && method === 'PUT') {
     const b = (await body()) ?? {};
@@ -2046,16 +2084,17 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
     const it = await editKb(env.DB, Number(kbe[1]), { question: String(b.question ?? ''), answer: String(b.answer ?? ''), rule: b.rule == null ? null : String(b.rule) }, user);
     if (!it) throw new BadRequest('ต้องมีทั้งคำถามและคำตอบ');
     await audit(env.DB, user, 'botkb.edit', String(it.id), { before, after: { question: it.question, answer: it.answer, rule: it.rule } });
-    const live = await docLive(env);
-    return json({ ...it, sync: live && (it.status === 'applied' || it.status === 'approved') ? await syncKbDoc(env, user) : null });
+    const live = await docLive(env, it.page);
+    return json({ ...it, sync: live && (it.status === 'applied' || it.status === 'approved') ? await syncKbDoc(env, user, it.page) : null });
   }
   const kbm = /^\/api\/botkb\/(\d+)$/.exec(path);
   if (kbm && method === 'POST') {
     const st = String((await body())?.status ?? '');
     if (!['approved', 'rejected', 'proposed'].includes(st)) throw new BadRequest('status ต้องเป็น approved / rejected / proposed');
-    const live = await docLive(env);
+    const of = (await env.DB.prepare('SELECT page FROM bot_kb WHERE id = ?').bind(Number(kbm[1])).first<{ page: KbPage }>())?.page ?? 'main';
+    const live = await docLive(env, of);
     const it = await setKbStatus(env.DB, Number(kbm[1]), st as 'approved', user, live);
-    return json({ ...it, sync: live && it ? await syncKbDoc(env, user) : null });
+    return json({ ...it, sync: live && it ? await syncKbDoc(env, user, it.page) : null });
   }
   if (path === '/api/chats/reredact' && method === 'POST') {
     if (role !== 'owner') throw new BadRequest('เฉพาะเจ้าของเท่านั้น');
@@ -2989,24 +3028,26 @@ async function sendChatReport(env: Env, scope: 'yesterday' | 'today'): Promise<{
   const day = scope === 'yesterday' ? bkkDate(1) : bkkDate(0);
   const from = new Date(`${day}T00:00:00+07:00`).toISOString();
   const to = scope === 'yesterday' ? new Date(`${bkkDate(0)}T00:00:00+07:00`).toISOString() : new Date().toISOString();
-  const d = await chatDay(env.DB, from, to);
+  const [d, d2] = await Promise.all([chatDay(env.DB, from, to), chatDay(env.DB, from, to, new Date(), 'second').catch(() => null)]);
   const names = new Map<string, string>();
   try { for (const e of (await metaData(env)).data.entities) if (e.level === 'campaign') names.set(e.id, e.name); } catch { /* names are a nicety */ }
   const thai = new Date(`${day}T00:00:00+07:00`).toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Bangkok' });
   const title = scope === 'yesterday' ? `แชท ${thai}` : `แชทวันนี้ ${thai} ถึง ${new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Bangkok' })}`;
-  const sent = await pushDiscord(chatDayText(d, title, (id) => (id ? names.get(id) ?? `แคมเปญ ${id}` : 'ไม่ระบุแอด')), env.DISCORD_CHAT_WEBHOOK_URL).catch(() => false);
+  const second = d2?.threads ? `\n${secondDayText(d2)}` : '';
+  const text = chatDayText(d, title, (id) => (id ? names.get(id) ?? `แคมเปญ ${id}` : 'ไม่ระบุแอด'));
+  const sent = await pushDiscord(text.slice(0, 1990 - second.length) + second, env.DISCORD_CHAT_WEBHOOK_URL).catch(() => false);
   return { sent: !!sent, threads: d.threads };
 }
 
 /** Conversations in a window, customers who wrote first and longest first, each line labelled by who wrote it. */
-async function loadConversations(env: Env, from: string, to: string): Promise<Conversation[]> {
+async function loadConversations(env: Env, from: string, to: string, of: KbPage = 'main'): Promise<Conversation[]> {
   const [msgs, refs, notes] = await Promise.all([
-    env.DB.prepare('SELECT psid, at, from_page, text, attachments, sender_app FROM chat_messages WHERE at >= ? AND at < ? AND ' + MAIN_PSID + ' ORDER BY at').bind(from, to).all<{ psid: string; at: string; from_page: number; text: string | null; attachments: string | null; sender_app: string | null }>(),
+    env.DB.prepare('SELECT psid, at, from_page, text, attachments, sender_app FROM chat_messages WHERE at >= ? AND at < ? AND ' + (of === 'second' ? SECOND_PSID : MAIN_PSID) + ' ORDER BY at').bind(from, to).all<{ psid: string; at: string; from_page: number; text: string | null; attachments: string | null; sender_app: string | null }>(),
     env.DB.prepare('SELECT psid, campaign_id FROM ad_referrals WHERE at >= ? AND at < ? GROUP BY psid').bind(new Date(Date.parse(from) - 7 * 86_400_000).toISOString(), to).all<{ psid: string; campaign_id: string | null }>(),
     env.DB.prepare('SELECT DISTINCT psid FROM order_notes WHERE at >= ? AND at < ?').bind(from, to).all<{ psid: string }>().catch(() => ({ results: [] as { psid: string }[] })),
   ]);
   const names = new Map<string, string>();
-  try { for (const e of (await metaData(env)).data.entities) if (e.level === 'campaign') names.set(e.id, e.name); } catch { /* names are a nicety */ }
+  try { for (const e of (await metaData(env, false, of)).data.entities) if (e.level === 'campaign') names.set(e.id, e.name); } catch { /* names are a nicety */ }
   const campOf = new Map(refs.results.map((r) => [r.psid, r.campaign_id]));
   const ordered = new Set(notes.results.map((n) => n.psid));
   const convs = new Map<string, Conversation>();
@@ -3021,24 +3062,25 @@ async function loadConversations(env: Env, from: string, to: string): Promise<Co
  * One round of the answer bank: 'fix' reads the chats since the last round (Mon/Thu) and posts each proposed fix to
  * Discord with buttons; 'faq' builds the first bank from every stored chat and asks for a review on /botkb.
  */
-async function kbRound(env: Env, mode: 'fix' | 'faq'): Promise<{ proposed: number; repeats?: number; customers: number; input_tokens: number; output_tokens: number }> {
+async function kbRound(env: Env, mode: 'fix' | 'faq', of: KbPage = 'main'): Promise<{ proposed: number; repeats?: number; customers: number; input_tokens: number; output_tokens: number }> {
   if (!aiEnabled(env)) throw new BadRequest('ยังไม่ได้ตั้ง ANTHROPIC_API_KEY');
-  const last = await env.DB.prepare(`SELECT max(at) at FROM audit WHERE action = 'botkb.round'`).first<{ at: string | null }>();
+  const ROUND = of === 'second' ? 'botkb.round2' : 'botkb.round';
+  const last = await env.DB.prepare(`SELECT max(at) at FROM audit WHERE action = ?`).bind(ROUND).first<{ at: string | null }>();
   const from = mode === 'faq' || !last?.at ? new Date(Date.now() - 30 * 86_400_000).toISOString() : last.at;
-  const list = await loadConversations(env, from, new Date().toISOString());
+  const list = await loadConversations(env, from, new Date().toISOString(), of);
   if (!list.length) return { proposed: 0, customers: 0, input_tokens: 0, output_tokens: 0 };
   const t = transcript(list);
   // Answers already in the bot before these chats: the AI reports the ones the bot still gets wrong.
-  const fixed = mode === 'fix' ? await fixedBefore(env.DB, from) : [];
-  const r = await proposeItems(env, mode, t.text, list.length, fixed);
-  await audit(env.DB, 'ai', 'botkb.round', mode, { proposed: r.items.length, repeats: r.repeats.map((x) => x.ref), checked: fixed.length, customers: list.length, read: t.used, input_tokens: r.input_tokens, output_tokens: r.output_tokens });
+  const fixed = mode === 'fix' ? await fixedBefore(env.DB, from, of) : [];
+  const r = await proposeItems(env, mode, t.text, list.length, fixed, of);
+  await audit(env.DB, 'ai', ROUND, mode, { proposed: r.items.length, repeats: r.repeats.map((x) => x.ref), checked: fixed.length, customers: list.length, read: t.used, input_tokens: r.input_tokens, output_tokens: r.output_tokens });
   for (const x of r.repeats) await audit(env.DB, 'ai', 'botkb.repeat', String(x.ref), x);
   if (approvalsEnabled(env)) {
     const mention = idList(env.DISCORD_DECIDER_IDS).map((id) => `<@${id}>`).join(' ');
     if (mode === 'faq') {
-      await postBot(env, { content: `📚 อูนิทำ **คลังคำตอบบอทชุดแรก ${r.items.length} ข้อ** จากแชทจริงแล้วค่ะ ${mention ? `คุณ ${mention} ` : ''}รบกวนตรวจและกดอนุมัติที่หน้า https://pkjeans-ads.ads-web.workers.dev/botkb นะคะ 🙏` }, true);
+      await postBot(env, { content: `📚 อูนิทำ **คลังคำตอบบอท${of === 'second' ? 'เพจสอง' : ''}ชุดแรก ${r.items.length} ข้อ** จากแชทจริงแล้วค่ะ ${mention ? `คุณ ${mention} ` : ''}รบกวนตรวจและกดอนุมัติที่หน้า https://pkjeans-ads.ads-web.workers.dev/botkb นะคะ 🙏` }, true);
     } else if (r.items.length) {
-      await postBot(env, { content: `🛠 อูนิตรวจคำตอบบอท Meta AI (${list.length} แชทตั้งแต่รอบก่อน) เจอ **${r.items.length} เรื่องที่ควรแก้** ค่ะ ${mention ? `คุณ ${mention} ` : ''}กดทีละข้อได้เลยนะคะ 🙏` }, true);
+      await postBot(env, { content: `🛠 อูนิตรวจคำตอบบอท Meta AI${of === 'second' ? ' ของเพจสอง' : ''} (${list.length} แชทตั้งแต่รอบก่อน) เจอ **${r.items.length} เรื่องที่ควรแก้** ค่ะ ${mention ? `คุณ ${mention} ` : ''}กดทีละข้อได้เลยนะคะ 🙏` }, true);
       for (const it of r.items) {
         const id = await postBot(env, kbMessage(it, ''));
         if (id) await env.DB.prepare('UPDATE bot_kb SET message_id = ? WHERE id = ?').bind(id, it.id).run();
@@ -3049,8 +3091,8 @@ async function kbRound(env: Env, mode: 'fix' | 'faq'): Promise<{ proposed: numbe
   // Autopilot: every new answer goes in without a press (and into the live Google Doc the bot reads).
   if (r.items.length && (await autopilot.loadAutopilot(env.DB)).botkb) {
     for (const it of r.items) await setKbStatus(env.DB, it.id, 'approved', autopilot.AUTO_WHO);
-    const live = await docLive(env);
-    if (live) await syncKbDoc(env, 'autopilot').catch(async (err) => { await postBot(env, { content: `⚠️ ออโต้เขียนคลังคำตอบลง Google Doc ไม่สำเร็จ: ${(err as Error).message}`.slice(0, 1900) }).catch(() => null); });
+    const live = await docLive(env, of);
+    if (live) await syncKbDoc(env, 'autopilot', of).catch(async (err) => { await postBot(env, { content: `⚠️ ออโต้เขียนคลังคำตอบลง Google Doc ไม่สำเร็จ: ${(err as Error).message}`.slice(0, 1900) }).catch(() => null); });
     if (approvalsEnabled(env)) await postBot(env, { content: `🤖 **อนุมัติเอง (ออโต้)** คำตอบใหม่ ${r.items.length} ข้อเข้าคลัง${live ? 'และใส่บอทแล้ว (Google Doc)' : 'แล้ว'} · เอาออกได้ที่ https://pkjeans-ads.ads-web.workers.dev/botkb` }).catch(() => null);
   }
   return { proposed: r.items.length, repeats: r.repeats.length, customers: list.length, input_tokens: r.input_tokens, output_tokens: r.output_tokens };
@@ -3060,7 +3102,7 @@ async function kbRound(env: Env, mode: 'fix' | 'faq'): Promise<{ proposed: numbe
 async function kbReminder(env: Env, test = false): Promise<string | void> {
   const day = test ? 1 : new Date(Date.now() + 7 * 3_600_000).getUTCDay();
   if (day !== 1 && day !== 2) return;
-  const n = (await env.DB.prepare(`SELECT count(*) n FROM bot_kb WHERE status = 'approved'`).first<{ n: number }>())?.n ?? 0;
+  const n = (await env.DB.prepare(`SELECT count(*) n FROM bot_kb WHERE status = 'approved' AND page = 'main'`).first<{ n: number }>())?.n ?? 0;
   if ((!n && !test) || !approvalsEnabled(env)) return;
   if (await docLive(env)) return; // approvals go into the Google Doc by themselves; nobody pastes
   const ids = idList(env.DISCORD_KB_UPDATER_IDS).length ? idList(env.DISCORD_KB_UPDATER_IDS) : idList(env.DISCORD_DECIDER_IDS);
@@ -3097,8 +3139,8 @@ async function kbFormSubmit(i: any, env: Env, ctx: ExecutionContext): Promise<Re
     const saved = await editKb(env.DB, id, { question: it.question, ...draft }, `discord:${who}`);
     await audit(env.DB, `discord:${who}`, 'botkb.edit', String(id), { before: { answer: it.answer, rule: it.rule }, after: draft, via: 'discord' });
     const ok = await setKbStatus(env.DB, id, 'approved', `discord:${who}`);
-    const live = await docLive(env);
-    if (live) ctx.waitUntil(syncKbDoc(env, `discord:${who}`).catch(async (err) => {
+    const live = await docLive(env, it.page);
+    if (live) ctx.waitUntil(syncKbDoc(env, `discord:${who}`, it.page).catch(async (err) => {
       await postBot(env, { content: `⚠️ อูนิเขียนคำตอบ #${id} ลง Google Doc ไม่สำเร็จค่ะ: ${(err as Error).message}`.slice(0, 1900) });
     }));
     const m = kbMessage(ok ?? saved ?? it, '');
@@ -3112,8 +3154,8 @@ async function kbFormSubmit(i: any, env: Env, ctx: ExecutionContext): Promise<Re
     const saved = await editKb(env.DB, id, { question: it.question, ...next }, `discord:${who}`);
     await audit(env.DB, `discord:${who}`, 'botkb.explain', String(id), { extra, before: { answer: it.answer, rule: it.rule }, after: next });
     const ok = await setKbStatus(env.DB, id, 'approved', `discord:${who}`);
-    const live = await docLive(env);
-    if (live) await syncKbDoc(env, `discord:${who}`);
+    const live = await docLive(env, it.page);
+    if (live) await syncKbDoc(env, `discord:${who}`, it.page);
     const m = kbMessage(ok ?? saved ?? it, '');
     await fetch(`https://discord.com/api/v10/webhooks/${env.DISCORD_APP_ID}/${token}/messages/@original`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
@@ -3131,37 +3173,37 @@ async function kbFormSubmit(i: any, env: Env, ctx: ExecutionContext): Promise<Re
 
 const thDate = () => new Date().toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Bangkok' });
 
-async function kbInBank(db: D1Database): Promise<KbItem[]> {
-  return (await db.prepare(`SELECT * FROM bot_kb WHERE status IN ('approved','applied') ORDER BY id`).all<KbItem>()).results;
+async function kbInBank(db: D1Database, page: KbPage = 'main'): Promise<KbItem[]> {
+  return (await db.prepare(`SELECT * FROM bot_kb WHERE status IN ('approved','applied') AND page = ? ORDER BY id`).bind(page).all<KbItem>()).results;
 }
 
 /** Rewrites the Google Doc from the bank and marks what it wrote as applied. Only when live (botKbDoc.ts). */
-async function syncKbDoc(env: Env, who: string): Promise<{ written: boolean; items: number; applied: number }> {
-  if (!(await docLive(env))) return { written: false, items: 0, applied: 0 };
-  const items = await kbInBank(env.DB);
-  await writeDoc(env, docText(items, thDate()));
-  const applied = await markApplied(env.DB, items.filter((i) => i.status === 'approved').map((i) => i.id));
-  await audit(env.DB, who, 'botkb.doc_write', 'bot_kb', { items: items.length, applied });
+async function syncKbDoc(env: Env, who: string, page: KbPage = 'main'): Promise<{ written: boolean; items: number; applied: number }> {
+  if (!(await docLive(env, page))) return { written: false, items: 0, applied: 0 };
+  const items = await kbInBank(env.DB, page);
+  await writeDoc(env, docText(items, thDate(), page), page);
+  const applied = await markApplied(env.DB, items.filter((i) => i.status === 'approved').map((i) => i.id), page);
+  await audit(env.DB, who, 'botkb.doc_write', 'bot_kb', { page, items: items.length, applied });
   return { written: true, items: items.length, applied };
 }
 
 /** อูนิ's AI read of a day's chats → #meta-chat. One model call per day; tokens are logged in audit. */
-async function sendChatInsights(env: Env, scope: 'yesterday' | 'today'): Promise<{ sent: boolean; customers: number; read: number; input_tokens: number; output_tokens: number }> {
+async function sendChatInsights(env: Env, scope: 'yesterday' | 'today', of: KbPage = 'main'): Promise<{ sent: boolean; customers: number; read: number; input_tokens: number; output_tokens: number }> {
   if (!aiEnabled(env)) throw new BadRequest('ยังไม่ได้ตั้ง ANTHROPIC_API_KEY');
   if (!env.DISCORD_CHAT_WEBHOOK_URL) throw new BadRequest('ยังไม่ได้ตั้ง DISCORD_CHAT_WEBHOOK_URL');
   const day = scope === 'yesterday' ? bkkDate(1) : bkkDate(0);
   const from = new Date(`${day}T00:00:00+07:00`).toISOString();
   const to = scope === 'yesterday' ? new Date(`${bkkDate(0)}T00:00:00+07:00`).toISOString() : new Date().toISOString();
-  const list = await loadConversations(env, from, to);
+  const list = await loadConversations(env, from, to, of);
   const thai = new Date(`${day}T00:00:00+07:00`).toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Bangkok' });
-  if (!list.length) return { sent: false, customers: 0, read: 0, input_tokens: 0, output_tokens: 0 };
+  if (!list.length || (of === 'second' && list.length < 5)) return { sent: false, customers: 0, read: 0, input_tokens: 0, output_tokens: 0 };
   const t = transcript(list);
-  const ai = await askAI(env, INSIGHT_SYSTEM, insightPrompt(thai, t, list.length));
+  const ai = await askAI(env, INSIGHT_SYSTEM, (of === 'second' ? 'แชทชุดนี้เป็นของเพจสอง "Stm Shop"\n' : '') + insightPrompt(thai, t, list.length));
   // "บอทพลาด: N" is for counting, not for the team; stored with the read so the 7-day rate can be worked out.
   const be = botErrors(ai.text);
-  const head = `🧠 **อูนิอ่านแชท ${scope === 'yesterday' ? thai : `วันนี้ ${thai} (ถึงตอนนี้)`}** · ${list.length} คน${t.used < list.length ? ` (อ่าน ${t.used})` : ''}\n`;
-  await audit(env.DB, 'ai', 'chat.insights', day, { model: ai.model, input_tokens: ai.input_tokens, output_tokens: ai.output_tokens, customers: list.length, read: t.used, bot_errors: be.n, text: be.text.slice(0, 4000) }).catch(() => null);
-  const rate = scope === 'yesterday' ? `\n${botRateText(await botErrorDays(env.DB, day), day)}` : '';
+  const head = `🧠 **อูนิอ่านแชท${of === 'second' ? 'เพจสอง' : ''} ${scope === 'yesterday' ? thai : `วันนี้ ${thai} (ถึงตอนนี้)`}** · ${list.length} คน${t.used < list.length ? ` (อ่าน ${t.used})` : ''}\n`;
+  await audit(env.DB, 'ai', of === 'second' ? 'chat.insights2' : 'chat.insights', day, { model: ai.model, input_tokens: ai.input_tokens, output_tokens: ai.output_tokens, customers: list.length, read: t.used, bot_errors: be.n, text: be.text.slice(0, 4000) }).catch(() => null);
+  const rate = scope === 'yesterday' && of === 'main' ? `\n${botRateText(await botErrorDays(env.DB, day), day)}` : '';
   const sent = await pushDiscord(head + be.text + citeKey(be.text, list.slice(0, t.used)) + rate, env.DISCORD_CHAT_WEBHOOK_URL).catch(() => false);
   return { sent: !!sent, customers: list.length, read: t.used, input_tokens: ai.input_tokens, output_tokens: ai.output_tokens };
 }
@@ -3719,7 +3761,7 @@ async function discordInteraction(req: Request, env: Env, ctx: ExecutionContext)
     if (approvers.length && !approvers.includes(userId)) return json({ type: 4, data: { content: `ขอโทษค่ะ ปุ่มนี้ให้กดได้เฉพาะคุณเบ้นกับคุณแม็กซ์นะคะ 🙏 (Discord ID ของคุณ: ${userId})`, flags: 64 } });
     const it = await setKbStatus(env.DB, Number(arg0), 'rejected', `discord:${who}`, true);
     if (!it) return json({ type: 4, data: { content: 'ไม่พบข้อนี้แล้วค่ะ', flags: 64 } });
-    if (await docLive(env)) ctx.waitUntil(syncKbDoc(env, `discord:${who}`).catch(async (err) => {
+    if (await docLive(env, it.page)) ctx.waitUntil(syncKbDoc(env, `discord:${who}`, it.page).catch(async (err) => {
       await postBot(env, { content: `⚠️ อูนิเอา #${it.id} ออกจาก Google Doc ไม่สำเร็จค่ะ: ${(err as Error).message}`.slice(0, 1900) });
     }));
     const before = String(i.message?.content ?? '').split('\n').filter((l: string) => !l.startsWith('✅ อูนิเขียน')).join('\n');
@@ -3737,8 +3779,8 @@ async function discordInteraction(req: Request, env: Env, ctx: ExecutionContext)
     if (!it) return json({ type: 7, data: { content: 'ข้อนี้ใส่บอทไปแล้ว หรือไม่พบแล้วค่ะ', components: [] } });
     const m = kbMessage(it, '');
     // Live Doc: write it now (after the reply — Discord wants an answer within 3 s); a failure is posted, not swallowed.
-    const live = verb0 === 'kbok' && await docLive(env);
-    if (live) ctx.waitUntil(syncKbDoc(env, `discord:${who}`).catch(async (err) => {
+    const live = verb0 === 'kbok' && await docLive(env, it.page);
+    if (live) ctx.waitUntil(syncKbDoc(env, `discord:${who}`, it.page).catch(async (err) => {
       console.error('botkb doc', err);
       await postBot(env, { content: `⚠️ อูนิเขียนคำตอบ #${it.id} ลง Google Doc ไม่สำเร็จค่ะ: ${(err as Error).message}`.slice(0, 1900) });
     }));

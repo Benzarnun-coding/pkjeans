@@ -24,7 +24,7 @@ test('the Doc holds approved + applied answers only, oldest first, rules on top'
 test('writeDoc signs a service-account token, clears the body and inserts the text', async () => {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const key = JSON.stringify({ client_email: 'kb@x.iam.gserviceaccount.com', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) });
-  const db = { prepare: () => ({ first: async () => JSON.stringify({ doc_id: 'DOC', live: true }) }) } as unknown as D1Database;
+  const db = { prepare: () => ({ bind: () => ({ first: async () => JSON.stringify({ doc_id: 'DOC', live: true }) }) }) } as unknown as D1Database;
   const calls: { url: string; body?: string }[] = [];
   const orig = globalThis.fetch;
   globalThis.fetch = (async (url: string, init?: RequestInit) => {

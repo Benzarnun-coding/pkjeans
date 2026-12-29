@@ -97,6 +97,13 @@ test('rewrite: a size change keeps the item and the bill\'s stage; a model chang
   assert.ok(calls.includes('POST order_items.json'));
 });
 
+test('rewrite: page two\'s bill keeps its own name', async () => {
+  const { order } = fakePage365('draft');
+  Object.assign(order, { customer_name: 'P2-Somchai Jai', customer_fbid: null, structural_address: { street: '1', subdistrict: 'a', district: 'b', province: 'c', postal_code: '41000' } });
+  await rewriteBill(env, { psid: 'S1', at: '2026-12-29T03:30:00Z', text: '501/1 32\ncod 249' }, structuredClone(order));
+  assert.deepEqual([order.customer_name, order.items[0].variant.code, order.total], ['P2-Somchai Jai', '5011-PK-MD-32', 249]);
+});
+
 test('rewrite refuses a bill that has moved past unpaid, before writing anything', async () => {
   const { calls, order } = fakePage365('unpaid');
   const seen = structuredClone(order);

@@ -1,20 +1,23 @@
 // Page two (Stm Shop / ad account PKjeans2) working by itself like the main page (Benz 2026-12-29).
 //
-// Three parts, each off / dry / on, all starting at "dry" (works everything out, changes nothing outside):
+// Its parts, each off / dry / on, all starting at "dry" (works everything out, changes nothing outside):
 //   rules     – the same stage rules, run on page two's ad account after every main run, with a total budget cap of its own
 //   fill      – an admin's order note in page two's chat opens and fills its Page365 bill (both pages are in one Page365 shop)
+//   send      – the bill's summary goes to the customer in page two's chat; ready – the bill moves to เตรียมส่ง (page2Send.ts)
 //   purchases – the note's sale goes to Meta as page two's purchase. Needs page two's own dataset, and the admins must stop
 //               tagging sales in page two's inbox first: Meta can't delete an event, so both together count twice.
 // Whose chat it is comes from second_psids, written before anything else is done with a delivery (webhook.ts).
 
 export type P2Mode = 'off' | 'dry' | 'on';
-export type P2Part = 'rules' | 'fill' | 'purchases' | 'grow';
-export const P2_PARTS: P2Part[] = ['rules', 'fill', 'purchases', 'grow'];
+export type P2Part = 'rules' | 'fill' | 'purchases' | 'grow' | 'send' | 'ready';
+export const P2_PARTS: P2Part[] = ['rules', 'fill', 'purchases', 'grow', 'send', 'ready'];
 
 export interface Page2Config {
   rules: P2Mode; fill: P2Mode; purchases: P2Mode;
   /** copies of winners, a higher cap, new test ads (page2Grow.ts) */
   grow: P2Mode;
+  /** the bill's summary to the customer in page two's chat; the bill moved to เตรียมส่ง (page2Send.ts) */
+  send: P2Mode; ready: P2Mode;
   /** Meta dataset of page two for its purchases */
   dataset_id: string;
   /** Total budget a day over page two's switched-on ads: only stops increases, like the main cap */
@@ -27,7 +30,7 @@ export const SECOND_PAGE_ID = '161176587085952';
 export const page2Id = (env: { META_PAGE_ID_2?: string }) => env.META_PAGE_ID_2 ?? SECOND_PAGE_ID;
 
 const KEY = 'page2';
-const DEFAULT: Page2Config = { rules: 'dry', fill: 'dry', purchases: 'dry', grow: 'dry', dataset_id: '', max_total: 2000, since: {} };
+const DEFAULT: Page2Config = { rules: 'dry', fill: 'dry', purchases: 'dry', grow: 'dry', send: 'dry', ready: 'dry', dataset_id: '', max_total: 2000, since: {} };
 const isMode = (v: unknown): v is P2Mode => v === 'off' || v === 'dry' || v === 'on';
 
 /** Throws when it can't be read: a caller about to write something must not guess. */
@@ -66,6 +69,7 @@ export async function savePage2(db: D1Database, input: unknown, now = new Date()
 
 /** SQL: rows of the main page only, for queries on tables with a psid. */
 export const MAIN_PSID = 'psid NOT IN (SELECT psid FROM second_psids)';
+export const SECOND_PSID = 'psid IN (SELECT psid FROM second_psids)';
 
 export async function isSecondPsid(db: D1Database, psid: string): Promise<boolean> {
   return !!(await db.prepare('SELECT 1 AS x FROM second_psids WHERE psid = ?').bind(psid).first());
@@ -116,7 +120,7 @@ export async function fillSince(db: D1Database): Promise<string> {
   return cfg.fill === 'on' ? cfg.since.fill ?? '9999' : '9999';
 }
 
-export interface DryRow { mid: string; kind: 'fill' | 'purchase'; psid: string; at: string; ok: boolean; value: number | null; detail: string | null }
+export interface DryRow { mid: string; kind: 'fill' | 'purchase' | 'message'; psid: string; at: string; ok: boolean; value: number | null; detail: string | null }
 export async function saveDry(db: D1Database, r: DryRow): Promise<void> {
   await db.prepare('INSERT OR REPLACE INTO page2_dry (mid, kind, psid, at, ok, value, detail) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(r.mid, r.kind, r.psid, r.at, r.ok ? 1 : 0, r.value, r.detail).run();
 }
@@ -125,7 +129,7 @@ export interface Page2Status {
   config: Page2Config;
   week: { chats: number; from_ads: number; notes: number };
   last_chat_at: string | null;
-  dry: { kind: 'fill' | 'purchase'; at: string; ok: number; value: number | null; detail: string | null; text: string | null }[];
+  dry: { kind: 'fill' | 'purchase' | 'message'; at: string; ok: number; value: number | null; detail: string | null; text: string | null }[];
   run: { run_at: string; dry_run: number; summary: string; report: unknown } | null;
   /** What page2Grow.ts did or would do after the last run */
   grow: { at: string; live: boolean; lines: string[] } | null;

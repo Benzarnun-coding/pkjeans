@@ -171,7 +171,7 @@ export async function saveCampaignSettings(db: D1Database, list: CampaignSetting
   ).bind(new Date().toISOString(), JSON.stringify(list.map((c) => ({ ...c, rules: c.rules ? JSON.stringify(c.rules) : null })))).run();
 }
 
-export async function applyMoves(db: D1Database, moves: { campaign_id: string; name: string; from: string | null; to: string }[], at: string): Promise<void> {
+export async function applyMoves(db: D1Database, moves: { campaign_id: string; name: string; from: string | null; to: string }[], at: string, page: 'main' | 'second' = 'main'): Promise<void> {
   if (!moves.length) return;
   const json = JSON.stringify(moves);
   await db.batch([
@@ -182,9 +182,9 @@ export async function applyMoves(db: D1Database, moves: { campaign_id: string; n
     ).bind(at, json),
     db.prepare(
       `INSERT INTO audit (at, actor, action, target, detail)
-       SELECT ?1, 'อัตโนมัติ', 'campaign.stage', value ->> '$.campaign_id', json_object('name', value ->> '$.name', 'from', value ->> '$.from', 'to', value ->> '$.to')
+       SELECT ?1, 'อัตโนมัติ', 'campaign.stage', value ->> '$.campaign_id', json_object('name', value ->> '$.name', 'from', value ->> '$.from', 'to', value ->> '$.to', 'page', ?3)
        FROM json_each(?2)`,
-    ).bind(at, json),
+    ).bind(at, json, page),
   ]);
 }
 

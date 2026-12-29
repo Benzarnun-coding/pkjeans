@@ -40,6 +40,8 @@ export interface BrainFacts {
   settings_now: { scale_mer: number; test_budget: number; images_per_day: number };
   team_notes: string[];
   last_brain: string | null;
+  /** Page two (Stm Shop), last 7 days; its own rules and cap run it, nothing here changes it */
+  second?: { spend: number; orders: number; revenue: number; mer: number | null; days: number; daily_now: number | null; cap: number; tests: number; notes: string[] } | null;
 }
 
 export interface BrainPlan {
@@ -99,6 +101,7 @@ export function brainPrompt(f: BrainFacts): { system: string; user: string } {
     f.picture_lessons.length ? `## แบบภาพที่ขายได้จริง\n${f.picture_lessons.join('\n')}` : '',
     f.caption_lessons.length ? `## แนวแคปชันที่ขายได้จริง\n${f.caption_lessons.join('\n')}` : '',
     f.team_notes.length ? `## ทีมบอกบอทใน Discord ล่าสุด\n${f.team_notes.map((t) => `- ${t}`).join('\n')}` : '',
+    f.second ? `## เพจสอง (Stm Shop) 7 วัน — บัญชีแอดและเพดานงบแยก ไม่รวมในเป้าด้านบน และค่าที่คุณปรับไม่มีผลกับเพจนี้\nออเดอร์จริง ${f.second.orders} · ยอดขาย ${b(f.second.revenue)} · ค่าแอด ${b(f.second.spend)} · MER จริง ${f.second.mer?.toFixed(2) ?? '–'} (มียอดจริง ${f.second.days} วัน) · งบรวม/วัน ${b(f.second.daily_now)} จากเพดาน ${b(f.second.cap)} · แอดทดสอบเปิดอยู่ ${f.second.tests}${f.second.notes.length ? `\nรอบล่าสุด: ${f.second.notes.join(' / ')}` : ''}\nให้สรุปเพจสอง 1 ข้อใน working หรือ not_working (ขึ้นต้นว่า "เพจสอง:")` : '',
     f.last_brain ? `## สรุปสัปดาห์ก่อนของคุณ (เทียบว่าที่ตัดสินใจไว้ได้ผลไหม)\n${f.last_brain}` : '',
   ].filter(Boolean).join('\n\n');
   return { system, user };

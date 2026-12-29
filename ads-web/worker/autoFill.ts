@@ -5,6 +5,7 @@
 // Page365 and presses "ส่งบิล". Switch: meta_capi key auto_fill (on/off), on the settings page.
 
 import { autoSendStep, queueSend, readySweep } from './autoSend.ts';
+import { queueSecond, secondSendStep } from './page2Send.ts';
 import { flagStep } from './addressFlag.ts';
 import { askTambon } from './tambonAsk.ts';
 import { askPhone } from './phoneAsk.ts';
@@ -295,8 +296,8 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
       await markFill(env.DB, note.mid, { by: 'auto', order_no: r.order.no, error: null });
       if (plan.warnings.length) await tell(env, note, r.order, name, plan.warnings, true);
       // Nothing to check: the bill is sent to the customer by itself after a wait (autoSend.ts; dry run until switched on).
-      // Not page two's: its customer has no chat in Page365 to send the bill to.
-      else if (!second) await queueSend(env.DB, r.order).catch((err) => console.error('queue send', err));
+      // Page two's customer has no chat in Page365: its bills have their own step (page2Send.ts).
+      else await (second ? queueSecond(env.DB, r.order, note) : queueSend(env.DB, r.order)).catch((err) => console.error('queue send', err));
       // Counted, so the share of bills a person is asked to check can be measured (the Discord post leaves no row).
       if (plan.warnings.length) await audit(env.DB, 'อัตโนมัติ', 'fill.check', String(r.order.no), { warnings: plan.warnings.map((w) => w.slice(0, 80)) }).catch(() => null);
       // No ตำบล on the bill: the customer is asked in the chat (dry run until Benz switches it on; tambonAsk.ts).
@@ -377,6 +378,7 @@ export async function sweepNotes(env: AutoEnv, opts: { force?: boolean } = {}): 
   if (!opts.force && last && Date.now() - Date.parse(last.value) < 5 * 60_000) return null;
   await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('fill_sweep_at', ?)").bind(new Date().toISOString()).run();
   await autoSendStep(env).catch((err) => console.error('auto send', err));
+  await secondSendStep(env as any).catch((err) => console.error('page two send', err));
   await readySweep(env).catch((err) => console.error('ready sweep', err));
   // ⛔ขาดตำบล/⛔ขาดอำเภอ off a bill once its address is complete (addressFlag.ts).
   await flagStep(env).catch((err) => console.error('address flag', err));

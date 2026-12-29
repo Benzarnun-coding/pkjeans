@@ -3,7 +3,7 @@
 // numbers (tracking, bank, ID) and anything that looks like an address — for 30 days, without names. It is joined
 // to ads through ad_referrals.psid and to orders through the admins' order notes. Nothing here replies to anyone.
 
-import { MAIN_PSID } from './page2.ts';
+import { MAIN_PSID, SECOND_PSID } from './page2.ts';
 export interface ChatEvent {
   sender?: { id: string };
   recipient?: { id: string };
@@ -151,10 +151,11 @@ const BANDS: [string, number, number][] = [['00–08', 0, 8], ['08–12', 8, 12]
 const bkkHour = (iso: string) => (new Date(iso).getUTCHours() + 7) % 24;
 
 /** One window (e.g. yesterday in Bangkok time) of chats: replies, unanswered customers, chats per ad campaign. */
-export async function chatDay(db: D1Database, from: string, to: string, now = new Date()): Promise<ChatDay> {
+export async function chatDay(db: D1Database, from: string, to: string, now = new Date(), of: 'main' | 'second' = 'main'): Promise<ChatDay> {
+  const PAGE = of === 'second' ? SECOND_PSID : MAIN_PSID;
   const [msgs, refs, notes] = await Promise.all([
-    db.prepare(`SELECT psid, at, from_page, text FROM chat_messages WHERE at >= ? AND at < ? AND ${MAIN_PSID} ORDER BY at`).bind(from, to).all<{ psid: string; at: string; from_page: number; text: string | null }>(),
-    db.prepare(`SELECT psid, min(at) at, campaign_id FROM ad_referrals WHERE at >= ? AND at < ? AND ${MAIN_PSID} GROUP BY psid`).bind(from, to).all<{ psid: string; at: string; campaign_id: string | null }>(),
+    db.prepare(`SELECT psid, at, from_page, text FROM chat_messages WHERE at >= ? AND at < ? AND ${PAGE} ORDER BY at`).bind(from, to).all<{ psid: string; at: string; from_page: number; text: string | null }>(),
+    db.prepare(`SELECT psid, min(at) at, campaign_id FROM ad_referrals WHERE at >= ? AND at < ? AND ${PAGE} GROUP BY psid`).bind(from, to).all<{ psid: string; at: string; campaign_id: string | null }>(),
     db.prepare(`SELECT psid, min(at) at FROM order_notes WHERE at >= ? GROUP BY psid`).bind(from).all<{ psid: string; at: string }>().catch(() => ({ results: [] as { psid: string; at: string }[] })),
   ]);
   const byPsid = new Map<string, { at: string; from_page: number }[]>();
@@ -210,6 +211,13 @@ export function chatDayText(d: ChatDay, title: string, nameOf: (id: string | nul
   lines.push('', '_โน้ตออเดอร์ = แอดมินพิมพ์ "รหัส ไซส์ cod ยอด" ในแชท · ข้อมูลแชทเริ่มเก็บ 15 ต.ค. 12:31 · เบอร์/ที่อยู่ถูกลบก่อนบันทึก_');
   const text = lines.join('\n');
   return text.length > 1990 ? `${text.slice(0, 1987)}…` : text;
+}
+
+/** Page two under the main page's numbers, in the same post. */
+export function secondDayText(d: ChatDay): string {
+  const xs = [...d.replies].sort((a, b) => a - b), med = xs.length ? xs[Math.floor(xs.length / 2)] : null;
+  const ads = d.campaigns.filter((c) => c.campaign_id), sum = (k: 'chats' | 'ordered') => ads.reduce((t, c) => t + c[k], 0);
+  return `**เพจสอง (Stm Shop):** ลูกค้า ${d.threads} คน · เพจตอบ ${d.page} · ตอบครั้งแรก ${med === null ? '–' : med < 1 ? '<1 นาที' : `${Math.round(med)} นาที`} · ${d.unanswered ? `⚠️ ยังไม่ได้ตอบ ${d.unanswered}` : 'ตอบครบ'}${ads.length ? ` · จากแอด ${sum('chats')} คน มีโน้ต ${sum('ordered')}` : ''}`;
 }
 
 /** Re-applies redactChat to stored rows (after the rules change); returns how many rows changed. */

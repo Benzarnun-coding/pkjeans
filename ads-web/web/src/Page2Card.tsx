@@ -1,4 +1,4 @@
-// Settings card for page two (Stm Shop) working by itself: worker/page2.ts. Four switches, each off / dry / on.
+// Settings card for page two (Stm Shop) working by itself: worker/page2.ts. Six switches, each off / dry / on.
 
 import { useEffect, useState } from 'react';
 import { baht, num, when } from './fmt.ts';
@@ -6,9 +6,9 @@ import { RunResult } from './History.tsx';
 import { useUi } from './ui.tsx';
 
 type Mode = 'off' | 'dry' | 'on';
-type Part = 'rules' | 'fill' | 'purchases' | 'grow';
-interface Config { rules: Mode; fill: Mode; purchases: Mode; grow: Mode; dataset_id: string; max_total: number }
-interface Dry { kind: 'fill' | 'purchase'; at: string; ok: number; value: number | null; detail: string | null; text: string | null }
+type Part = 'rules' | 'fill' | 'purchases' | 'grow' | 'send' | 'ready';
+interface Config { rules: Mode; fill: Mode; purchases: Mode; grow: Mode; send: Mode; ready: Mode; dataset_id: string; max_total: number }
+interface Dry { kind: 'fill' | 'purchase' | 'message'; at: string; ok: number; value: number | null; detail: string | null; text: string | null }
 interface Status {
   config: Config; connected: boolean | null; week: { chats: number; from_ads: number; notes: number }; last_chat_at: string | null;
   dry: Dry[]; run: { run_at: string; dry_run: number; summary: string; report: any } | null;
@@ -20,6 +20,8 @@ const PARTS: [Part, string, string, string][] = [
   ['fill', 'เติมบิล', 'แอดมินพิมพ์สรุปในแชทเพจสอง ระบบเปิดบิล "P2-ชื่อเฟซบุ๊ก" ใน Page365 แล้วใส่สินค้าและที่อยู่', 'ระบบจะเปิดบิลจริงใน Page365 จากสรุปที่พิมพ์หลังจากนี้ · แอดมินต้องเลิกเปิดบิลเพจสองเอง ไม่งั้นอาจได้บิลซ้ำ · บิลจะค้างเป็นร่าง ระบบไม่ส่งบิลให้ลูกค้าเพจสอง'],
   ['purchases', 'ส่งยอดซื้อให้ Meta', 'ส่งยอดตอนแอดมินพิมพ์สรุป แทนการติ๊กยอดในกล่องแชท', 'แอดมินต้องเลิกติ๊กยอดในกล่องแชทเพจสองก่อน ไม่งั้น Meta นับซ้ำ และยอดที่ส่งแล้วลบไม่ได้'],
   ['grow', 'โตเอง', 'คัดลอกแอดชนะ · ขยายเพดานงบทุกวันจันทร์ · เปิดแอดทดสอบจากโพสต์เพจหลักที่คนกดผ่านและขายได้แล้ว (ต้องเปิดกฎแอดด้วย)', 'ระบบจะเปิดแอดใหม่และใช้เงินจริงในบัญชี PKjeans2 ไม่เกินเพดานงบรวมเพจสอง · เพดานขยายเองได้ถึง 5,000 บาท/วัน'],
+  ['ready', 'ย้ายบิลไปเตรียมส่ง', 'บิล P2 ที่เติมครบไม่มีข้อสงสัย รอ 30 นาทีแล้วย้ายจากร่างไปเตรียมส่งใน Page365', 'บิล P2 จะออกจากร่างไปอยู่ "เตรียมส่ง" เอง แอดมินมีเวลาแก้ 30 นาทีหลังพิมพ์สรุป'],
+  ['send', 'ส่งสรุปบิลให้ลูกค้า', 'ส่งรายการ ยอด และที่อยู่เข้าแชทเพจสอง หลังเติมบิล 30 นาที', 'ลูกค้าเพจสองจะได้รับข้อความจริง · ตอนนี้ Meta ยังไม่ให้แอปส่งหาลูกค้าทั่วไป จนกว่าสิทธิ์ pages_messaging จะผ่าน App Review ระหว่างนี้ถ้าเปิด ทุกบิลจะถูกแจ้งให้คนส่งเอง'],
 ];
 const MODES: [Mode, string][] = [['off', 'ปิด'], ['dry', 'ทดลอง'], ['on', 'ทำจริง']];
 
@@ -57,7 +59,7 @@ export function Page2Card() {
       <details>
         <summary>{title}: ผ่าน {num(ok)} จาก {num(rows.length)} สรุปล่าสุด</summary>
         <ul className="small">{rows.map((d, i) => (
-          <li key={i} className={d.ok ? '' : 'warn'}>{when(d.at)} · {d.value ? baht(d.value) : '–'} · {d.ok ? 'ผ่าน' : 'ติด'}{d.detail && <> · {d.detail}</>}{d.text && <div className="muted">“{d.text.slice(0, 160)}”</div>}</li>
+          <li key={i} className={d.ok ? '' : 'warn'}>{when(d.at)} · {d.value ? baht(d.value) : '–'} · {d.ok ? 'ผ่าน' : 'ติด'}{d.detail && (kind === 'message' && d.ok ? <div style={{ whiteSpace: 'pre-line' }}>{d.detail}</div> : <> · {d.detail}</>)}{d.text && <div className="muted">“{d.text.slice(0, 160)}”</div>}</li>
         ))}</ul>
       </details>
     );
@@ -93,6 +95,7 @@ export function Page2Card() {
           {st.run && <details open><summary>กฎแอดรอบล่าสุด {when(st.run.run_at)}{st.run.dry_run ? ' (ทดลอง)' : ''}: {st.run.summary}</summary><RunResult report={st.run.report} /></details>}
           {st.grow && <details open><summary>โตเอง รอบล่าสุด {when(st.grow.at)}{st.grow.live ? '' : ' (ทดลอง)'}</summary><ul className="small">{st.grow.lines.map((l, i) => <li key={i}>{l}</li>)}</ul></details>}
           {list('fill', 'เติมบิล (ทดลอง)')}
+          {list('message', 'ข้อความที่จะส่งลูกค้า (ทดลอง)')}
           {list('purchase', 'ยอดซื้อที่จะส่ง Meta (ทดลอง)')}
         </>
       )}

@@ -204,11 +204,11 @@ are only reported (add them on งานค้าง). Baseline 13–26 Oct: 1,4
 
 ## Page two works by itself (Benz 2026-12-29; `worker/page2.ts`, `worker/page2Bill.ts`, migration 0089)
 
-Settings card "เพจสอง (Stm Shop) ทำงานเอง", three parts, each ปิด / ทดลอง / ทำจริง (owner only; `meta_capi` `page2`). All ship on
+Settings card "เพจสอง (Stm Shop) ทำงานเอง", six parts, each ปิด / ทดลอง / ทำจริง (owner only; `meta_capi` `page2`). All ship on
 ทดลอง: worked out and shown, nothing written to Meta or Page365.
 
 - **Whose chat:** `second_psids`, written by the webhook before anything else is done with a delivery (page entry id = `META_PAGE_ID_2`).
-  Every step that acts on a customer asks it. The chat numbers, answer bank and AI shadow notes are the main page's only.
+  Every step that acts on a customer asks it. The chat numbers and the answer bank are kept per page; the AI shadow notes are the main page's only.
   "เชื่อมแชท" subscribes page two to the app; until then no note of page two arrives.
 - **กฎแอด:** after each main run the same stage rules run on PKjeans2 (`secondRun` in index.ts, trigger `page2:…`), with real sales from
   page two's bills credited to its ads (`conversion_hours2`, its own referrals), its own total cap (default 2,000/day, only stops
@@ -218,14 +218,24 @@ Settings card "เพจสอง (Stm Shop) ทำงานเอง", three pa
 - **เติมบิล:** page two is not connected to Page365. The chat, photos and Facebook name are read from the page (Meta); the bill is opened
   without a chat (`POST orders/offline.json`, the orders page's "เปิดบิล" button), named `P2-<Facebook name>`, then items, then address.
   The name stays (no PK-1234 prefix; ⛔ still goes in front). Before opening: the bill of this note, of the customer's last note, or one
-  an admin opened under the same name is used instead. The bill stays a draft: Page365 has no chat to send it to.
+  an admin opened under the same name is used instead. A corrected summary rewrites that same bill (`noteCorrection.ts`), the P2- name stays.
   On = notes typed after the switch. Trial results: `page2_dry`.
 - **โตเอง** (`grow`, `worker/page2Grow.ts`, migration 0090 `page2_ads`): after each page-two rule run, real only when กฎแอด is ทำจริง too. (1) Monday
   morning: real 7-day MER (≥ 6 uploaded days) ≥ `goal.scale_mer` → its cap +`scale_pct`, by itself up to 5,000. (2) A winner at the
   per-campaign cap (the main page's `dup` test) is copied into testing, one a run. (3) A test ad (start budget, stage experiment, one a run,
   3 at a time) from a main-page post a person passed in Discord, that graduated and has ≥ 5 Page365 orders: same picture and caption,
   page two's own ad set settings; a caption naming another model, or already running on page two, is skipped. All inside page two's cap.
+  Posts a person picks with "เปิดในเพจสอง" on `/studio/sets` (`page2_picks`, migration 0091) go before the proven ones, sold or not.
   Last result: `meta_capi` `page2_grow_last`, shown on the card.
+- **Guard** (`worker/page2Guard.ts`): before each page-two run our own count of its orders (Page365 bills or customers with a note) is
+  compared with Meta's for the last 3 finished days. A day with ≥ 5 orders where Meta knows under half, half of the last 24 h's sends
+  refused, or a failed check = cuts, pauses and moves to retest wait that run (`report.held`, 🛟 note); raises go on.
+- **ย้ายบิลไปเตรียมส่ง** (`ready`) and **ส่งสรุปบิลให้ลูกค้า** (`send`), `worker/page2Send.ts`, both ship on ทดลอง: a fill without warnings waits 30
+  minutes, is read again (same checks as `autoSend.ts`), then leaves draft / its summary goes to the customer in page two's Messenger.
+  Trial = the text on the card, without name, phone and address. Meta refuses these messages to ordinary customers until
+  `pages_messaging` passes App Review (`docs/app-review.md`), or when the customer wrote over 24 h ago; a refusal asks a person in the order channel.
+- **Reports:** page two has its own part in the 20:00 digest, a line in the 07:30 chat report (AI read from 5 chats), a section in the Monday
+  brain (facts only, the brain changes nothing there), and its own lines in the 10:00 watchdog once a part is ทำจริง.
 - **ส่งยอดซื้อ:** the note's sale to Meta as page two's, to page two's own dataset (refuses to go on without one, or with the main page's).
   Admins must stop tagging sales in page two's inbox first: both together count twice, and Meta can't delete a purchase.
 

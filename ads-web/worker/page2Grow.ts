@@ -3,7 +3,7 @@
 //   cap    – Monday morning: real 7-day MER ≥ the goal's scale_mer → its own daily cap +scale_pct, never over GROW_MAX_TOTAL.
 //   copy   – a winner at the per-campaign cap (same test as the main page's `dup`, run.ts) is copied, one a run.
 //   test   – a new test ad from a main-page post that a PERSON passed in Discord and that sold (rules moved it up, ≥ 5
-//            Page365 orders): same picture and caption on page two's own ad set settings. One a run, 3 at a time.
+//            Page365 orders), or that a person picked for page two on /studio/sets (picks go first): same picture and caption on page two's own ad set settings. One a run, 3 at a time.
 // No unseen picture or caption reaches page two. Everything stays inside page two's cap; the main page is never written to.
 
 import { sumBudget } from '../../ads-engine/src/apply.ts';
@@ -52,7 +52,7 @@ export function namesOther(caption: string, code: string): boolean {
   return (caption.toUpperCase().match(/\b[A-Z]{1,4}-?\d{1,4}\b/g) ?? []).some((x) => !/^REV/.test(x) && !own.startsWith(x.replace('-', '')));
 }
 
-interface Source { set_id: number; code: string; caption_text: string; orders: number }
+interface Source { set_id: number; code: string; caption_text: string; orders: number; picked_by?: string | null }
 
 /** Main-page posts that may run on page two, best sellers first. */
 export async function provenPosts(db: D1Database, now: Date): Promise<Source[]> {
@@ -66,6 +66,15 @@ export async function provenPosts(db: D1Database, now: Date): Promise<Source[]> 
      ORDER BY orders DESC`,
   ).bind(AUTO_WHO, new Date(now.getTime() - MAX_TRIES_AFTER_MS).toISOString()).all<Source>();
   return results.filter((r) => r.orders >= MIN_ORDERS && !namesOther(r.caption_text, r.code));
+}
+
+/** Posts a person picked for page two (page2_picks), oldest first: seen and passed, sold or not. */
+export async function pickedPosts(db: D1Database, now: Date): Promise<Source[]> {
+  const { results } = await db.prepare(
+    `SELECT k.set_id, s.code, s.caption_text, k.picked_by, 0 AS orders FROM page2_picks k JOIN creative_sets s ON s.id = k.set_id
+     WHERE NOT EXISTS (SELECT 1 FROM page2_ads p WHERE p.set_id = k.set_id AND (p.status != 'failed' OR p.campaign_id IS NOT NULL OR p.at > ?1)) ORDER BY k.at`,
+  ).bind(new Date(now.getTime() - MAX_TRIES_AFTER_MS).toISOString()).all<Source>();
+  return results.filter((r) => !namesOther(r.caption_text, r.code));
 }
 
 /** "801/3 1ตัว189 3ตัว549 ชุด#4 (Grok) [Stm Shop]": the product line and the promo prices are read from a campaign's name. */
@@ -129,7 +138,7 @@ export async function growSecond(db: D1Database, meta: GrowMeta, o: GrowOpts): P
         copy = await meta.copyCampaign(w.id, ' (คัดลอก)');
         await meta.setDailyBudget(copy.id, budget);
         // In its stage before it is on: a running copy the rules don't know would be left alone.
-        await applyMoves(db, [{ campaign_id: copy.id, name: `${w.name} (คัดลอก)`, from: null, to: 'testing' }], at);
+        await applyMoves(db, [{ campaign_id: copy.id, name: `${w.name} (คัดลอก)`, from: null, to: 'testing' }], at, 'second');
         await audit('campaign.copy', w.id, { copy: copy.id, budget, page: 'second' });
         for (const c of copy.children) await meta.setStatus(c, 'ACTIVE');
         await meta.setStatus(copy.id, 'ACTIVE');
@@ -150,8 +159,8 @@ export async function growSecond(db: D1Database, meta: GrowMeta, o: GrowOpts): P
     if (used >= TEST_SLOTS) { lines.push(`แอดทดสอบใหม่: ครบ ${TEST_SLOTS} ช่องแล้ว รอกฎตัดสินตัวเดิม`); return; }
     const { ads } = await meta.activeAdPosts();
     const running = new Set(ads.map((a) => plain(a.message ?? '')).filter(Boolean));
-    const src = (await provenPosts(db, now)).find((s) => !running.has(plain(s.caption_text)));
-    if (!src) { lines.push('แอดทดสอบใหม่: ไม่มีโพสต์เพจหลักที่คนกดผ่านและขายได้แล้วเหลือให้ลอง'); return; }
+    const src = [...(await pickedPosts(db, now)), ...(await provenPosts(db, now))].find((s) => !running.has(plain(s.caption_text)));
+    if (!src) { lines.push('แอดทดสอบใหม่: ไม่มีโพสต์เหลือให้ลอง — เลือกเพิ่มได้ที่หน้า ห้องจับคู่ ปุ่ม "เปิดในเพจสอง"'); return; }
     if (full()) { lines.push(`แอดทดสอบใหม่: ${src.code} ชุด#${src.set_id} รอ — งบรวม ${total} + ${budget} จะเกินเพดาน ${cap}`); return; }
     // Page two's own running picture ad gives the audience, the page and the chat settings: same model first.
     const family = src.code.split('/')[0].replace(/^E(?=\d)/i, '');
@@ -178,7 +187,7 @@ export async function growSecond(db: D1Database, meta: GrowMeta, o: GrowOpts): P
         if (cbo) await meta.setDailyBudget(campaign, budget);
         const adset = await meta.createAdsetFrom(tpl.adset_id, campaign, name, cbo ? null : budget);
         const ad = await meta.createAd(adset, name, await meta.createCreative(name, buildSpec(tpl.spec, src.caption_text, hash)), 'ACTIVE');
-        await applyMoves(db, [{ campaign_id: campaign, name, from: null, to: 'experiment' }], at);
+        await applyMoves(db, [{ campaign_id: campaign, name, from: null, to: 'experiment' }], at, 'second');
         await meta.setStatus(adset, 'ACTIVE');
         await meta.setStatus(campaign, 'ACTIVE');
         await db.prepare(`UPDATE page2_ads SET status = 'running', adset_id = ?, ad_id = ? WHERE set_id = ?`).bind(adset, ad, src.set_id).run();
@@ -190,7 +199,7 @@ export async function growSecond(db: D1Database, meta: GrowMeta, o: GrowOpts): P
       }
     }
     total += budget;
-    act(`${o.live ? 'เปิด' : 'จะเปิด'}แอดทดสอบ ${src.code} ชุด#${src.set_id} (ขายในเพจหลักแล้ว ${src.orders} ออเดอร์) ${budget} บาท/วัน`);
+    act(`${o.live ? 'เปิด' : 'จะเปิด'}แอดทดสอบ ${src.code} ชุด#${src.set_id} (${src.picked_by ? 'คนเลือกจากห้องจับคู่' : `ขายในเพจหลักแล้ว ${src.orders} ออเดอร์`}) ${budget} บาท/วัน`);
   });
   lines.push(`งบรวมที่เปิดอยู่ ${total} จากเพดาน ${cap} บาท/วัน`);
   return { at, live: o.live, lines, did };

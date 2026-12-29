@@ -192,7 +192,7 @@ try {
     await page.goto(`${base}/#settings`);
     const card = page.locator('section.card:has(h2:has-text("เพจสอง (Stm Shop) ทำงานเอง"))');
     await card.locator('.segmented').first().waitFor();
-    if (await card.locator('.segmented button.on:has-text("ทดลอง")').count() !== 4) throw new Error('a part does not start at ทดลอง');
+    if (await card.locator('.segmented button.on:has-text("ทดลอง")').count() !== 6) throw new Error('a part does not start at ทดลอง');
     await card.locator('[aria-label="กฎแอด"] button:has-text("ปิด")').click();
     await card.locator('[aria-label="กฎแอด"] button.on:has-text("ปิด")').waitFor();
     await card.locator('[aria-label="ส่งยอดซื้อให้ Meta"] button:has-text("ทำจริง")').click();

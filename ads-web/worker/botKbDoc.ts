@@ -4,18 +4,20 @@
 // the JSON key; the Doc is shared with its e-mail as editor). Settings key `botkb_doc` = {doc_id, live}; it ships
 // with live = false: GET /api/botkb/doc shows what would be written, nothing goes to Google until Benz switches it on.
 
-import { kbPasteText, type KbItem } from './botKb.ts';
+import { kbPasteText, type KbItem, type KbPage } from './botKb.ts';
 
 export interface DocEnv { DB: D1Database; GOOGLE_SA_KEY?: string }
 export interface DocSettings { doc_id: string; live: boolean }
 
-export async function loadDocSettings(db: D1Database): Promise<DocSettings> {
-  const raw = await db.prepare("SELECT value FROM settings WHERE key = 'botkb_doc'").first<string>('value');
+const keyOf = (page: KbPage) => (page === 'second' ? 'botkb_doc2' : 'botkb_doc');
+
+export async function loadDocSettings(db: D1Database, page: KbPage = 'main'): Promise<DocSettings> {
+  const raw = await db.prepare('SELECT value FROM settings WHERE key = ?').bind(keyOf(page)).first<string>('value');
   try { const v = JSON.parse(raw ?? '{}'); return { doc_id: String(v.doc_id ?? ''), live: v.live === true }; } catch { return { doc_id: '', live: false }; }
 }
 
-export async function saveDocSettings(db: D1Database, s: DocSettings): Promise<void> {
-  await db.prepare("INSERT INTO settings (key, value) VALUES ('botkb_doc', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(JSON.stringify(s)).run();
+export async function saveDocSettings(db: D1Database, s: DocSettings, page: KbPage = 'main'): Promise<void> {
+  await db.prepare("INSERT INTO settings (key, value) VALUES (?2, ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(JSON.stringify(s), keyOf(page)).run();
 }
 
 /** A Doc id from a pasted link or the id itself. */
@@ -25,18 +27,18 @@ export function docIdFrom(input: string): string {
 }
 
 /** Live = the switch is on and there is a Doc and a key to write with. */
-export async function docLive(env: DocEnv): Promise<boolean> {
-  const s = await loadDocSettings(env.DB);
+export async function docLive(env: DocEnv, page: KbPage = 'main'): Promise<boolean> {
+  const s = await loadDocSettings(env.DB, page);
   return s.live && !!s.doc_id && !!env.GOOGLE_SA_KEY;
 }
 
 /** The whole Doc: what Business AI should know, rules first, then question → answer. */
-export function docText(items: KbItem[], date: string): string {
+export function docText(items: KbItem[], date: string, page: KbPage = 'main'): string {
   // "(ทีมต้องยืนยัน …)" is for the team; the bot would say it to customers word for word (Benz 23 Oct).
   const clean = (t: string) => t.replace(/\s*\([^()]*ทีมต้องยืนยัน[^()]*\)/g, '').trim();
   const inBank = items.filter((i) => i.status === 'approved' || i.status === 'applied').sort((a, b) => a.id - b.id)
     .map((i) => ({ ...i, answer: clean(i.answer), rule: i.rule ? clean(i.rule) || null : null }));
-  return `ข้อมูลร้าน PkJeans สำหรับตอบแชทลูกค้า (อัปเดต ${date})\n\n${inBank.length ? kbPasteText(inBank) : '(ยังไม่มีคำตอบ)'}\n`;
+  return `ข้อมูลร้าน ${page === 'second' ? 'Stm Shop' : 'PkJeans'} สำหรับตอบแชทลูกค้า (อัปเดต ${date})\n\n${inBank.length ? kbPasteText(inBank) : '(ยังไม่มีคำตอบ)'}\n`;
 }
 
 export function serviceEmail(key: string | undefined): string {
@@ -78,8 +80,8 @@ async function docsFetch(token: string, url: string, init?: RequestInit): Promis
 }
 
 /** Read-only check that the key works and the Doc is shared with it: returns the Doc's title. */
-export async function checkDoc(env: DocEnv): Promise<{ title: string; chars: number }> {
-  const s = await loadDocSettings(env.DB);
+export async function checkDoc(env: DocEnv, page: KbPage = 'main'): Promise<{ title: string; chars: number }> {
+  const s = await loadDocSettings(env.DB, page);
   if (!s.doc_id) throw new Error('ยังไม่ได้ใส่ลิงก์ Doc');
   if (!env.GOOGLE_SA_KEY) throw new Error('ยังไม่ได้ตั้ง secret GOOGLE_SA_KEY');
   const token = await googleToken(env.GOOGLE_SA_KEY);
@@ -89,8 +91,8 @@ export async function checkDoc(env: DocEnv): Promise<{ title: string; chars: num
 }
 
 /** Replaces the Doc's whole body with `text`. */
-export async function writeDoc(env: DocEnv, text: string): Promise<void> {
-  const s = await loadDocSettings(env.DB);
+export async function writeDoc(env: DocEnv, text: string, page: KbPage = 'main'): Promise<void> {
+  const s = await loadDocSettings(env.DB, page);
   if (!s.doc_id || !env.GOOGLE_SA_KEY) throw new Error('ยังไม่ได้ตั้ง Doc หรือ GOOGLE_SA_KEY');
   const token = await googleToken(env.GOOGLE_SA_KEY);
   const base = `https://docs.googleapis.com/v1/documents/${s.doc_id}`;

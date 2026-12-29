@@ -9,6 +9,7 @@ import { buildGroups, neededWindows, planDecisions, sectionMap, type MoveDecisio
 import { loadOrders, orderFees } from './p365.ts';
 import { isMain } from './pageSplit.ts';
 import { applyActual } from './actualMetrics.ts';
+import { holdCuts } from './page2Guard.ts';
 import { campaignBreakevens, type BreakevenSource, type CampaignBreakeven } from './breakevens.ts';
 import { isGrokCampaign } from './grokAds.ts';
 import { approvalsEnabled, expireOld, postProposal, recentlyAsked, saveProposals, type Proposal } from './discord.ts';
@@ -75,6 +76,8 @@ export type WebRunReport = RunReport & {
   moves: (MoveDecision & { applied?: boolean })[];
   /** Page two's runs only */
   winners?: WinnerToCopy[];
+  /** Page two: why this run's cuts waited (page2Guard.ts) */
+  held?: string;
 };
 
 /** A winner at the per-campaign cap, worth a copy. */
@@ -110,7 +113,7 @@ export async function runAutomation(env: RunEnv, meta: MetaLike, opts: { trigger
   try {
     const [entities, state] = await Promise.all([meta.listEntities(), loadState(env.DB)]);
     // A running campaign nobody put in a group starts in "experiment", so no ad sits outside the formula (Benz 2026-11-12).
-    const fresh = await stageUnassigned(env.DB, entities, !dryRun || !!opts.second, now).catch(() => []);
+    const fresh = await stageUnassigned(env.DB, entities, !dryRun || !!opts.second, now, opts.second ? 'second' : 'main').catch(() => []);
     if (fresh.length) report.notes.push(`${dryRun && !opts.second ? 'จะจัด' : 'จัด'}เข้ากลุ่มทดลองอัตโนมัติ ${fresh.length} แคมเปญที่ยังไม่มีกลุ่ม: ${fresh.map((f) => f.name).slice(0, 5).join(' · ')}${fresh.length > 5 ? ' …' : ''}`);
     const { plan, evaluated, breakevens } = await planRun(env.DB, entities, (level, window) => meta.insights(level, window), state, now, (w) => meta.dailyCampaignInsights(w), undefined, opts.second ? 'second' : 'main');
     report.entities_evaluated = evaluated;
@@ -139,6 +142,16 @@ export async function runAutomation(env: RunEnv, meta: MetaLike, opts: { trigger
     }
     if (winners.size) report.notes.push(`ตัวชนะ 7 วัน ${winners.size} แคมเปญ ใช้เพดานต่อแคมเปญ ${[...winners.values()][0].toLocaleString('th-TH')} แทน ${settings.guardrails.max_daily_budget.toLocaleString('th-TH')}`);
     capChanges(plan);
+    // Page two: no cut on numbers Meta never got (page2Guard.ts).
+    const hold = opts.second ? await holdCuts(env.DB, () => meta.dailyCampaignInsights('last_3d'), now) : null;
+    if (hold) {
+      const why = 'พักการลด/หยุดไว้ก่อน — ยอดเพจสองที่ Meta เห็นไม่ครบ';
+      for (const d of plan.decisions) if (!d.skipped_reason && (d.action.type === 'pause' || (d.action.type === 'budget_pct' && (d.action.pct ?? 0) < 0))) d.skipped_reason = why;
+      for (const m of plan.moves) if (!m.skipped_reason && m.move_to === 'retest') m.skipped_reason = why;
+      brakes = [];
+      report.notes.push(`🛟 พักการลดงบ หยุดแอด และย้ายไปทดสอบใหม่ในรอบนี้ — ${hold}`);
+      report.held = hold;
+    }
     report.decisions = plan.decisions;
 
     // Pauses and moves down to retest follow the rules without asking (Benz 2026-11-12: "มันต้องเข้าสูตรเราสิ ไม่ใช่มา
@@ -216,7 +229,7 @@ export async function runAutomation(env: RunEnv, meta: MetaLike, opts: { trigger
     if (!dryRun) {
       await saveState(env.DB, state);
       const moving = report.moves.filter((m) => !m.skipped_reason);
-      await applyMoves(env.DB, moving.map((m) => ({ campaign_id: m.entity.id, name: m.entity.name, from: m.move_from, to: m.move_to })), report.run_at);
+      await applyMoves(env.DB, moving.map((m) => ({ campaign_id: m.entity.id, name: m.entity.name, from: m.move_from, to: m.move_to })), report.run_at, opts.second ? 'second' : 'main');
       for (const m of moving) m.applied = true;
     }
   } catch (err: any) {
@@ -441,10 +454,10 @@ function discordRunText(report: WebRunReport, dryRun: boolean, trigger = ''): st
 }
 
 /** Switched-on campaigns with no group (no row, or stage mode with no stage): put in "experiment" when `apply`. */
-export async function stageUnassigned(db: D1Database, entities: Entity[], apply: boolean, now: Date): Promise<{ campaign_id: string; name: string }[]> {
+export async function stageUnassigned(db: D1Database, entities: Entity[], apply: boolean, now: Date, page: 'main' | 'second' = 'main'): Promise<{ campaign_id: string; name: string }[]> {
   const cs = await loadCampaignSettings(db);
   const list = entities.filter((e) => e.level === 'campaign' && e.status === 'ACTIVE').filter((e) => { const c = cs.get(e.id); return !c || (c.mode === 'stage' && !c.stage_id); })
     .map((e) => ({ campaign_id: e.id, name: e.name }));
-  if (apply && list.length) await applyMoves(db, list.map((l) => ({ ...l, from: null, to: 'experiment' })), now.toISOString());
+  if (apply && list.length) await applyMoves(db, list.map((l) => ({ ...l, from: null, to: 'experiment' })), now.toISOString(), page);
   return list;
 }
