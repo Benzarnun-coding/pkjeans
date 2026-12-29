@@ -43,3 +43,18 @@ test('a listing Meta refused is not remembered: the next press asks again', asyn
     assert.equal(s.listings(), 2);
   } finally { s.restore(); }
 });
+
+test("a built ad set says whether Meta may go beyond the audience: the template's answer, off when it has none", async () => {
+  const real = globalThis.fetch;
+  try {
+    for (const [auto, want] of [[{ advantage_audience: 1, individual_setting: { age: 1 } }, 1], [{ advantage_audience: 0 }, 0], [undefined, 0]] as const) {
+      let sent = '';
+      globalThis.fetch = (async (_u: any, init?: any) => {
+        if (init?.method === 'POST') { sent = new URLSearchParams(String(init.body)).get('targeting') ?? ''; return { ok: true, json: async () => ({ id: 'made' }) } as Response; }
+        return { ok: true, json: async () => ({ targeting: { age_min: 20, targeting_automation: auto, targeting_optimization: 'none' }, regional_regulated_categories: ['T'], regional_regulation_identities: { universal_payer: 'p' } }) } as Response;
+      }) as typeof fetch;
+      await new MetaClient('t', 'act_1').createAdsetFrom('tpl', 'c', 'n', 50);
+      assert.deepEqual(JSON.parse(sent), { age_min: 20, targeting_automation: { advantage_audience: want } });
+    }
+  } finally { globalThis.fetch = real; }
+});

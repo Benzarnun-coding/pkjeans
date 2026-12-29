@@ -33,7 +33,8 @@ function setup(over: any = {}) {
     verifiedAdvertiser: async () => true, copyObjects: async () => ({ adsets: ['s'], ads: [{ id: 'a', adset_id: 's' }] }),
     copyCampaign: log('copyCampaign', { id: 'new', children: ['n1'] }), uploadImage: log('uploadImage', 'h1'), copyCampaignOnly: log('copyCampaignOnly', 'c-new'), rename: log('rename'),
     campaignHasBudget: async () => true, setDailyBudget: log('setDailyBudget'), setStatus: log('setStatus'),
-    createAdsetFrom: log('createAdsetFrom', 'as-new'), createCreative: log('createCreative', 'cr'), createAd: over.adFails ? async () => { throw new Error('refused'); } : log('createAd', 'ad-new'),
+    campaignAlive: async () => over.alive ?? true,
+    createAdsetFrom: over.adsetFails ? async () => { throw new Error('flag required'); } : log('createAdsetFrom', 'as-new'), createCreative: log('createCreative', 'cr'), createAd: over.adFails ? async () => { throw new Error('refused'); } : log('createAd', 'ad-new'),
   };
   const opts = async (o: Partial<GrowOpts> = {}): Promise<GrowOpts> => ({ live: true, capDay: false, cfg: await loadPage2(d1), pageId: 'P2', startBudget: 50, goal: { scale_mer: 3.86, scale_pct: 20 }, winners: [], spend: null, now: NOW, ...o });
   return { d1, raw, calls, meta, opts };
@@ -81,6 +82,21 @@ test('a launch that fails leaves its campaign paused and is not tried again', as
   assert.equal(calls.at(-1), 'setStatus c-new PAUSED');
   assert.equal((raw.prepare('SELECT status FROM page2_ads').get() as any).status, 'failed');
   assert.deepEqual(await provenPosts(d1, new Date('2027-02-01')), []);
+});
+
+test('a launch Meta refused before its ad set is tried again after 3 days in the campaign it left, or a new one if that was deleted', async () => {
+  for (const alive of [true, false]) {
+    const { d1, raw, calls, meta, opts } = setup({ adsetFails: true, alive });
+    await growSecond(d1, meta, await opts());
+    assert.deepEqual(await provenPosts(d1, new Date(NOW.getTime() + 86_400_000)), []);
+    const later = new Date(NOW.getTime() + 4 * 86_400_000);
+    calls.length = 0;
+    meta.createAdsetFrom = async (_t: string, campaign: string) => { calls.push(`createAdsetFrom ${campaign}`); return 'as-new'; };
+    await growSecond(d1, meta, await opts({ now: later }));
+    assert.equal(calls.some((c) => c.startsWith('copyCampaignOnly')), !alive);
+    assert.ok(calls.includes('createAdsetFrom c-new'));
+    assert.deepEqual({ ...(raw.prepare('SELECT status, campaign_id, adset_id, ad_id FROM page2_ads').get() as any) }, { status: 'running', campaign_id: 'c-new', adset_id: 'as-new', ad_id: 'ad-new' });
+  }
 });
 
 test('a winner is copied once: testing stage, start budget, then on', async () => {

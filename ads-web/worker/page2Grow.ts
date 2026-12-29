@@ -62,7 +62,7 @@ export async function provenPosts(db: D1Database, now: Date): Promise<Source[]> 
      FROM grok_ads g JOIN creative_sets s ON s.id = g.set_id
      WHERE g.status = 'graduated'
        AND (coalesce(g.decided_by, ?1) != ?1 OR EXISTS (SELECT 1 FROM audit a WHERE a.action = 'grokad.review_ok' AND a.target = CAST(g.set_id AS TEXT)))
-       AND NOT EXISTS (SELECT 1 FROM page2_ads p WHERE p.set_id = g.set_id AND (p.status != 'failed' OR p.campaign_id IS NOT NULL OR p.at > ?2))
+       AND NOT EXISTS (SELECT 1 FROM page2_ads p WHERE p.set_id = g.set_id AND (p.status != 'failed' OR p.adset_id IS NOT NULL OR p.at > ?2))
      ORDER BY orders DESC`,
   ).bind(AUTO_WHO, new Date(now.getTime() - MAX_TRIES_AFTER_MS).toISOString()).all<Source>();
   return results.filter((r) => r.orders >= MIN_ORDERS && !namesOther(r.caption_text, r.code));
@@ -72,7 +72,7 @@ export async function provenPosts(db: D1Database, now: Date): Promise<Source[]> 
 export async function pickedPosts(db: D1Database, now: Date): Promise<Source[]> {
   const { results } = await db.prepare(
     `SELECT k.set_id, s.code, s.caption_text, k.picked_by, 0 AS orders FROM page2_picks k JOIN creative_sets s ON s.id = k.set_id
-     WHERE NOT EXISTS (SELECT 1 FROM page2_ads p WHERE p.set_id = k.set_id AND (p.status != 'failed' OR p.campaign_id IS NOT NULL OR p.at > ?1)) ORDER BY k.at`,
+     WHERE NOT EXISTS (SELECT 1 FROM page2_ads p WHERE p.set_id = k.set_id AND (p.status != 'failed' OR p.adset_id IS NOT NULL OR p.at > ?1)) ORDER BY k.at`,
   ).bind(new Date(now.getTime() - MAX_TRIES_AFTER_MS).toISOString()).all<Source>();
   return results.filter((r) => !namesOther(r.caption_text, r.code));
 }
@@ -174,23 +174,26 @@ export async function growSecond(db: D1Database, meta: GrowMeta, o: GrowOpts): P
     if (meta.verifiedAdvertiser && !(await meta.verifiedAdvertiser(tpl.adset_id))) throw new Error('บัญชีเพจสองไม่มีชุดโฆษณาที่ระบุผู้ลงโฆษณา');
     const name = adName(src.code, src.set_id, src.caption_text);
     if (o.live) {
+      // A try that stopped before its ad set left an empty paused campaign: that one is used, not a second one made.
+      const left = await db.prepare(`SELECT campaign_id FROM page2_ads WHERE set_id = ? AND adset_id IS NULL`).bind(src.set_id).first<{ campaign_id: string | null }>();
       await db.prepare(`INSERT OR REPLACE INTO page2_ads (set_id, code, status, name, at) VALUES (?, ?, 'working', ?, ?)`).bind(src.set_id, src.code, name, at).run();
       let campaign: string | null = null;
       try {
         const img = await db.prepare('SELECT c.full FROM creative_sets s JOIN creative_candidates c ON c.id = s.image_id WHERE s.id = ?').bind(src.set_id).first<{ full: ArrayBuffer | number[] | null }>();
         if (!img?.full) throw new Error('ไม่พบไฟล์ภาพของชุดนี้');
         const hash = await meta.uploadImage(base64(img.full));
-        campaign = await meta.copyCampaignOnly(tpl.campaign_id, ` ชุด#${src.set_id}`);
+        campaign = left?.campaign_id && (!meta.campaignAlive || (await meta.campaignAlive(left.campaign_id))) ? left.campaign_id : await meta.copyCampaignOnly(tpl.campaign_id, ` ชุด#${src.set_id}`);
         await db.prepare('UPDATE page2_ads SET campaign_id = ? WHERE set_id = ?').bind(campaign, src.set_id).run();
         await meta.rename(campaign, name);
         const cbo = await meta.campaignHasBudget(campaign);
         if (cbo) await meta.setDailyBudget(campaign, budget);
         const adset = await meta.createAdsetFrom(tpl.adset_id, campaign, name, cbo ? null : budget);
+        await db.prepare('UPDATE page2_ads SET adset_id = ? WHERE set_id = ?').bind(adset, src.set_id).run();
         const ad = await meta.createAd(adset, name, await meta.createCreative(name, buildSpec(tpl.spec, src.caption_text, hash)), 'ACTIVE');
         await applyMoves(db, [{ campaign_id: campaign, name, from: null, to: 'experiment' }], at, 'second');
         await meta.setStatus(adset, 'ACTIVE');
         await meta.setStatus(campaign, 'ACTIVE');
-        await db.prepare(`UPDATE page2_ads SET status = 'running', adset_id = ?, ad_id = ? WHERE set_id = ?`).bind(adset, ad, src.set_id).run();
+        await db.prepare(`UPDATE page2_ads SET status = 'running', ad_id = ? WHERE set_id = ?`).bind(ad, src.set_id).run();
         await audit('page2.ad', String(src.set_id), { campaign, adset, ad, budget, code: src.code });
       } catch (err: any) {
         if (campaign) await meta.setStatus(campaign, 'PAUSED').catch(() => null);

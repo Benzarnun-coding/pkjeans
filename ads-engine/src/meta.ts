@@ -395,7 +395,11 @@ export class MetaClient {
   async createAdsetFrom(templateAdsetId: string, campaignId: string, name: string, dailyBudget: number | null): Promise<string> {
     const t = await this.get(templateAdsetId, { fields: 'optimization_goal,billing_event,bid_strategy,bid_amount,targeting,promoted_object,destination_type,regional_regulated_categories,regional_regulation_identities,dsa_beneficiary,dsa_payor' });
     const targeting = { ...(t.targeting ?? {}) };
+    // Whether Meta may go beyond the audience has to be said on a new ad set (2026-12-29, 801/3 on page two: "Advantage
+    // audience flag required", subcode 1870227): the template's own answer, off when it has none.
+    const beyond = Number((targeting as any).targeting_automation?.advantage_audience) === 1 ? 1 : 0;
     for (const k of ['targeting_optimization', 'targeting_automation', 'targeting_relaxation_types']) delete (targeting as any)[k];
+    (targeting as any).targeting_automation = { advantage_audience: beyond };
     const params: Record<string, string> = { campaign_id: campaignId, name, status: 'PAUSED', targeting: JSON.stringify(targeting) };
     for (const k of ['optimization_goal', 'billing_event', 'bid_strategy', 'destination_type']) if (t[k]) params[k] = String(t[k]);
     if (t.bid_amount) params.bid_amount = String(t.bid_amount);
