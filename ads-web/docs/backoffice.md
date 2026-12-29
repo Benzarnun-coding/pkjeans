@@ -218,7 +218,7 @@ Settings card "เพจสอง (Stm Shop) ทำงานเอง", six part
 - **เติมบิล:** page two is not connected to Page365. The chat, photos and Facebook name are read from the page (Meta); the bill is opened
   without a chat (`POST orders/offline.json`, the orders page's "เปิดบิล" button), named `P2-<Facebook name>`, then items, then address.
   The name stays (no PK-1234 prefix; ⛔ still goes in front). Before opening: the bill of this note, of the customer's last note, or one
-  an admin opened under the same name is used instead. A corrected summary rewrites that same bill (`noteCorrection.ts`), the P2- name stays.
+  an admin opened under the same name (they write "p2stm shop-<name>") is used instead. A corrected summary rewrites that same bill (`noteCorrection.ts`), the P2- name stays.
   On = notes typed after the switch. Trial results: `page2_dry`.
 - **โตเอง** (`grow`, `worker/page2Grow.ts`, migration 0090 `page2_ads`): after each page-two rule run, real only when กฎแอด is ทำจริง too. (1) Monday
   morning: real 7-day MER (≥ 6 uploaded days) ≥ `goal.scale_mer` → its cap +`scale_pct`, by itself up to 5,000. (2) A winner at the

@@ -35,6 +35,10 @@ test('names: P2-<Facebook name> stays through the fill, behind ⛔ too, and is r
   assert.equal(billName(9349, '801-PK-NV-32', 'สมชาย'), 'PK-9349 สมชาย');
   assert.ok(signOf({ customer_name: 'P2-สมชาย' }));
   assert.ok(isBillOf(order(1, { customer_name: 'P2-0674 สมชาย' }) as any, 'สมชาย'));
+  // How the admins really name them (Page365, 27–29 Dec 2026)
+  for (const n of ['p2stm shop-แจ้ แจ้', 'P stm - แจ้ แจ้', 'P2 stm แจ้ แจ้', 'P2-แจ้ แจ้']) assert.ok(isBillOf(order(1, { customer_name: n }) as any, 'แจ้ แจ้'), n);
+  assert.ok(isBillOf(order(1, { customer_name: 'P2-Shop Abc' }) as any, 'Shop Abc'), 'our own name for a customer called Shop');
+  assert.ok(!isBillOf(order(1, { customer_name: 'p2stm shop-แจ้' }) as any, 'แจ้ แจ้'));
   assert.ok(!isBillOf(order(1, { customer_name: 'PK-0674 สมชาย' }) as any, 'สมชาย'), 'a main-page bill of the same name');
 });
 

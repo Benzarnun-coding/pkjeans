@@ -26,8 +26,8 @@ export async function readChat(page: Page, psid: string, version = 'v21.0'): Pro
 
 export const p2Name = (facebookName: string) => `P2-${facebookName.replace(/\s+/g, ' ').trim()}`;
 
-/** A bill name without ⛔, warehouse prefix and page sign ("P2-0674 สมชาย", "P2STM สมชาย" → "สมชาย"), for comparing. */
-const plain = (s: unknown) => bareName(String(s ?? '')).replace(/^(P2[\s-]?STM|P2|STM)(?![A-Za-z0-9])[\s-]*/i, '').replace(/^\d{4}\s+/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+/** A bill name without ⛔, warehouse prefix and page sign ("P2-0674 สมชาย", and the admins' own "p2stm shop-สมชาย", "P stm - สมชาย" → "สมชาย"), for comparing. */
+const plain = (s: unknown) => bareName(String(s ?? '')).replace(/^((P2?[\s-]*)?STM(\s*SHOP)?|P2)(?![A-Za-z0-9])[\s-]*/i, '').replace(/^\d{4}\s+/, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 /** Page two's bill for this Facebook name. */
 export function isBillOf(o: P365Order, facebookName: string): boolean {
