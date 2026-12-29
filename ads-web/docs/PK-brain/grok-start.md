@@ -2,7 +2,7 @@
 
 เบ้นเป็นคนเขียน ไฟล์นี้คือคำสั่งทั้งหมดถึง Grok มีที่เดียว ทำตามทุกข้อ ถ้าข้อไหนทำไม่ได้ ให้บอก Max ตรง ๆ ว่าทำไม่ได้เพราะอะไร ห้ามตอบว่าทำแล้วถ้ายังไม่ได้ตรวจผล
 
-โฟลเดอร์นี้ (`ads-web/docs/PK-brain/` ใน repo `Benzarnun-coding/thai-sme-pos` branch `ads-web`) มีแค่ 3 อย่าง:
+โฟลเดอร์นี้ (`ads-web/docs/PK-brain/` ใน repo `Benzarnun-coding/pkjeans` branch `ads-web`) มีแค่ 3 อย่าง:
 
 | ไฟล์ | คืออะไร | ใครเขียน |
 |---|---|---|

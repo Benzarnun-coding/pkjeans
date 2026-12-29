@@ -52,7 +52,7 @@ Benz 2026-10-20: the team asks for website changes in Discord, and each request 
 
 ### Setting up the routine (once, Benz, claude.ai/code → Routines → New)
 
-- Repository `Benzarnun-coding/thai-sme-pos`, environment "pkjeans" (see `cloud.md`: Node 24 setup script,
+- Repository `Benzarnun-coding/pkjeans`, environment "pkjeans" (see `cloud.md`: Node 24 setup script,
   no env-var field there, so the Cloudflare token is a **network secret** for `api.cloudflare.com` (header
   `Authorization: Bearer …`) and the prompt passes placeholder `CLOUDFLARE_API_TOKEN` so wrangler doesn't ask to log in
   (first run 2026-10-20 without it: "wrangler ขอ login"); network Limited + default list + `api.cloudflare.com` +

@@ -1,4 +1,4 @@
-# thai-sme-pos
+# PK Jeans (pkjeans)
 
 Direction: e-commerce system for Thai SMEs. The work is in `ads-engine/` and `ads-web/` (the early cafe-POS prototype was removed 2026-12-29).
 

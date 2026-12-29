@@ -1,4 +1,4 @@
-# thai-sme-pos
+# PK Jeans (pkjeans)
 
 E-commerce system for Thai SMEs.
 

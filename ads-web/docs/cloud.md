@@ -1,6 +1,6 @@
 # Working on this repo from Claude Code cloud sessions (claude.ai/code)
 
-The repo is public on GitHub (`Benzarnun-coding/thai-sme-pos`); work happens on branch `ads-web`.
+The repo is public on GitHub (`Benzarnun-coding/pkjeans`); work happens on branch `ads-web`.
 
 ## What the repo already does
 
@@ -24,7 +24,7 @@ The repo is public on GitHub (`Benzarnun-coding/thai-sme-pos`); work happens on 
    - **Deploying from the cloud** (optional): env vars `CLOUDFLARE_API_TOKEN` (a token limited to this account with
      Workers Scripts Edit + D1 Edit) and `CLOUDFLARE_ACCOUNT_ID`. Env vars are readable by anything run in the
      session, so keep the environment personal. Without them, deploy from a local machine as before.
-3. Start a session: Desktop app → Cloud, or claude.ai/code → repo `Benzarnun-coding/thai-sme-pos`, branch `ads-web`,
+3. Start a session: Desktop app → Cloud, or claude.ai/code → repo `Benzarnun-coding/pkjeans`, branch `ads-web`,
    environment "pkjeans".
 
 ## Not available in the cloud
