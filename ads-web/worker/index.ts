@@ -2267,11 +2267,12 @@ async function route(req: Request, env: Env, url: URL, user: string, role: Role,
   }
   if (method === 'POST' && path === '/api/stock/sheet-returns/sheet') {
     const b = await body();
-    const id = Number(b?.id);
-    const r = await syncSheetStatus(env.DB, env, [id], user);
-    if (!r.ok) return json({ error: r.errors[0]?.error ?? 'เขียนชีตได้หลังยืนยันแล้วเท่านั้น' }, 400);
-    await audit(env.DB, user, 'stock.sheet_return.sheet', String(id), {});
-    return json({ ok: true });
+    const ids = (Array.isArray(b?.ids) ? b.ids : [b?.id]).map((x: unknown) => Number(x)).filter((n: number) => Number.isInteger(n) && n > 0);
+    if (!ids.length) throw new BadRequest('เลือกรายการก่อน');
+    const r = await syncSheetStatus(env.DB, env, ids, user);
+    if (!r.ok) return json({ error: r.errors[0]?.error ?? 'เขียนชีตได้หลังยืนยันแล้วเท่านั้น', sheet: r }, 400);
+    await audit(env.DB, user, 'stock.sheet_return.sheet', ids.join(','), { ok: r.ok, errors: r.errors.length });
+    return json({ ok: true, sheet: r });
   }
   if (method === 'POST' && path === '/api/stock/items') {
     const input = await body();

@@ -603,9 +603,10 @@ function GosellConfirm({ data, onDone }: { data: StockData | null; onDone: () =>
 }
 
 const SHEET_BATCH = 50; // orders per request (the server's MAX_DECIDE)
-/** Ready for the batch button: matched, SKUs known, condition typed as ครบ. A blank or bad condition is confirmed one by one. */
-const sheetReady = (r: SheetReturnRow) => r.status === 'pending' && !r.order_id.startsWith('?:') && r.problems.filter((p) => p !== 'เคยคืนเข้าสต็อกแล้ว').length === 0 && r.flags.length === 0;
 const sheetBlocked = (r: SheetReturnRow) => r.problems.filter((p) => p !== 'เคยคืนเข้าสต็อกแล้ว');
+/** Select-all and the bulk button: matched, SKUs known, not damaged/incomplete/wrong. Blank condition is allowed. */
+const sheetSelectable = (r: SheetReturnRow) => r.status === 'pending' && !r.order_id.startsWith('?:') && sheetBlocked(r).length === 0 && r.flags.length === 0;
+const sheetPieces = (r: SheetReturnRow) => r.problems.includes('เคยคืนเข้าสต็อกแล้ว') ? 0 : r.items.reduce((n, i) => n + i.qty, 0);
 
 /**
  * Scanned returns from the Google Sheet "ติดตามของตีกลับ BigSeller". Pull → review → confirm.
@@ -618,15 +619,36 @@ function SheetReturnsCard({ onDone }: { onDone: () => void }) {
   const [saEmail, setSaEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
+  const [picked, setPicked] = useState<Set<number>>(new Set());
   const load = () => api.sheetReturns().then((r) => { setRows(r.returns); setCanWrite(r.can_write); setSaEmail(r.sa_email); }).catch(() => {});
   useEffect(() => { load(); }, []);
   const pending = rows.filter((r) => r.status === 'pending');
-  const ready = pending.filter(sheetReady);
-  const review = pending.filter((r) => !sheetReady(r));
+  const selectable = pending.filter(sheetSelectable);
+  const review = pending.filter((r) => !sheetSelectable(r));
   const failed = rows.filter((r) => (r.status === 'approved' || r.status === 'already') && r.sheet_status !== 'ok');
+  const [showAllReady, setShowAllReady] = useState(false);
   const [showAllReview, setShowAllReview] = useState(false);
+  const readyShown = showAllReady ? selectable : selectable.slice(0, 30);
   const reviewShown = showAllReview ? review : review.slice(0, 20);
+  const selected = selectable.filter((r) => picked.has(r.id));
+  const selectedPieces = selected.reduce((n, r) => n + sheetPieces(r), 0);
+  const allPicked = selectable.length > 0 && selected.length === selectable.length;
   const locName = (loc: StockLoc | null) => (loc ? LOC_LABEL[loc] : '—');
+
+  useEffect(() => {
+    const keep = new Set(selectable.map((r) => r.id));
+    setPicked((prev) => {
+      const next = new Set([...prev].filter((id) => keep.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function toggle(id: number, on: boolean) {
+    setPicked((prev) => { const next = new Set(prev); if (on) next.add(id); else next.delete(id); return next; });
+  }
+  function toggleAll(on: boolean) {
+    setPicked(on ? new Set(selectable.map((r) => r.id)) : new Set());
+  }
 
   async function sync() {
     setBusy(true);
@@ -638,49 +660,76 @@ function SheetReturnsCard({ onDone }: { onDone: () => void }) {
   }
   async function decide(ids: number[], approve: boolean) {
     if (!ids.length) return;
-    if (approve && ids.length > 1 && !(await confirm({ title: `ยืนยันคืนเข้าสต็อก ${ids.length} รายการ?`, body: 'ของจะเข้าสต็อกตาม SKU ของแต่ละออเดอร์ แล้วย้อนกลับไม่ได้จากหน้านี้', confirmLabel: 'ยืนยันคืนเข้าสต็อก' }))) return;
+    if (approve && ids.length > 1) {
+      const chosen = selectable.filter((r) => ids.includes(r.id));
+      const pieces = chosen.reduce((n, r) => n + sheetPieces(r), 0);
+      const already = chosen.filter((r) => r.problems.includes('เคยคืนเข้าสต็อกแล้ว')).length;
+      const body = `จะเพิ่ม ${pieces} ชิ้นเข้าสต็อก จาก ${chosen.length} ออเดอร์${already ? ` · ${already} ออเดอร์เคยคืนแล้ว จะไม่เพิ่มซ้ำ` : ''} · รายการที่ต้องดูก่อนไม่ได้ถูกเลือก · ย้อนกลับไม่ได้จากหน้านี้`;
+      if (!(await confirm({ title: `ยืนยันคืนเข้าสต็อก ${chosen.length} ออเดอร์ · ${pieces} ชิ้น?`, body, confirmLabel: 'ยืนยันคืนเข้าสต็อก' }))) return;
+    }
     setBusy(true);
     try {
       // In rounds: every round that came back is finished on its own, so a dropped connection leaves the rest waiting, not half done.
       let ok = 0, sheetOk = 0, sheetBad = 0;
       const errors: string[] = [];
       for (let i = 0; i < ids.length; i += SHEET_BATCH) {
-        if (ids.length > SHEET_BATCH) setProgress(`กำลังยืนยัน ${i}/${ids.length}…`);
+        if (ids.length > SHEET_BATCH) setProgress(`กำลังยืนยัน ${Math.min(i + SHEET_BATCH, ids.length)}/${ids.length}…`);
         const r = await api.decideSheetReturns(ids.slice(i, i + SHEET_BATCH), approve);
         ok += r.decided.ok; sheetOk += r.sheet.ok; sheetBad += r.sheet.errors.length;
         errors.push(...r.decided.errors.map((e) => e.error));
       }
       if (approve) {
         const sheetBit = sheetBad ? ` · เขียนชีตไม่สำเร็จ ${sheetBad} (สต็อกเข้าแล้ว กดลองเขียนชีตอีกครั้ง)` : sheetOk ? ' · เขียนชีตแล้ว' : '';
-        toast(`ยืนยัน ${ok} รายการ${sheetBit}`, errors.length || sheetBad ? 'bad' : 'ok');
+        const failBit = errors.length ? ` · ไม่สำเร็จ ${errors.length}` : '';
+        toast(`ยืนยัน ${ok} รายการ${failBit}${sheetBit}`, errors.length || sheetBad ? 'bad' : 'ok');
       } else toast(`ข้าม ${ok} รายการ`, 'ok');
       if (errors[0]) toast(errors.length > 1 ? `${errors[0]} (และอีก ${errors.length - 1} รายการ)` : errors[0], 'bad');
     } catch (e: any) { toast(e.message, 'bad'); } finally { await load(); onDone(); setProgress(''); setBusy(false); }
   }
-  async function retry(id: number) {
-    try { await api.retrySheetReturnWrite(id); toast('เขียนชีตแล้ว', 'ok'); await load(); } catch (e: any) { toast(e.message, 'bad'); await load(); }
+  async function retry(ids: number[]) {
+    setBusy(true);
+    try {
+      let ok = 0, bad = 0;
+      for (let i = 0; i < ids.length; i += SHEET_BATCH) {
+        if (ids.length > SHEET_BATCH) setProgress(`กำลังเขียนชีต ${Math.min(i + SHEET_BATCH, ids.length)}/${ids.length}…`);
+        try {
+          const r = await api.retrySheetReturnWrite(ids.slice(i, i + SHEET_BATCH));
+          ok += r.sheet?.ok ?? ids.slice(i, i + SHEET_BATCH).length;
+          bad += r.sheet?.errors.length ?? 0;
+        } catch (e: any) { bad += ids.slice(i, i + SHEET_BATCH).length; toast(e.message, 'bad'); }
+      }
+      toast(bad ? `เขียนชีตแล้ว ${ok} · ไม่สำเร็จ ${bad}` : 'เขียนชีตแล้ว', bad ? 'bad' : 'ok');
+      await load();
+    } finally { setProgress(''); setBusy(false); }
   }
 
   const line = (r: SheetReturnRow) => (
     <li key={r.id} className={sheetBlocked(r).length ? 'bad' : r.flags.length ? 'warn' : ''}>
-      <div>
-        <b>{r.order_id.startsWith('?:') ? 'ยังไม่จับคู่' : r.order_id}</b>
-        {r.order_type && <span className="muted"> · {r.order_type}</span>}
-        {r.shop && <span className="muted"> · {r.shop}</span>}
-        {r.tracks.length > 0 && <span className="muted"> · พัสดุ {r.tracks.join(', ')}</span>}
-      </div>
-      <div className="small">
-        {r.items.length ? r.items.map((i) => `${i.sku} ×${i.qty} → ${locName(i.loc)}`).join(' · ') : (r.items_raw || 'ไม่มีสินค้า')}
-        {r.condition ? ` · สภาพ ${r.condition}` : ''}
-        {r.note ? ` · ${r.note}` : ''}
-      </div>
-      {(r.problems.length > 0 || r.flags.length > 0) && <div className="small">{[...r.problems, ...r.flags].join(' · ')}</div>}
-      {r.status === 'pending' && (
-        <div className="cat-price-actions">
-          <button className="small primary" disabled={busy || sheetBlocked(r).length > 0 || r.order_id.startsWith('?:')} onClick={() => decide([r.id], true)}>ยืนยันคืนเข้าสต็อก</button>
-          <button className="small" disabled={busy} onClick={() => decide([r.id], false)}>ไม่อนุมัติ / ข้าม</button>
+      <div className="row gap" style={{ alignItems: 'flex-start' }}>
+        {r.status === 'pending' && (
+          <input type="checkbox" checked={picked.has(r.id)} disabled={busy || !sheetSelectable(r)} onChange={(e) => toggle(r.id, e.target.checked)} aria-label={`เลือก ${r.order_id}`} />
+        )}
+        <div style={{ flex: 1 }}>
+          <div>
+            <b>{r.order_id.startsWith('?:') ? 'ยังไม่จับคู่' : r.order_id}</b>
+            {r.order_type && <span className="muted"> · {r.order_type}</span>}
+            {r.shop && <span className="muted"> · {r.shop}</span>}
+            {r.tracks.length > 0 && <span className="muted"> · พัสดุ {r.tracks.join(', ')}</span>}
+          </div>
+          <div className="small">
+            {r.items.length ? r.items.map((i) => `${i.sku} ×${i.qty} → ${locName(i.loc)}`).join(' · ') : (r.items_raw || 'ไม่มีสินค้า')}
+            {r.condition ? ` · สภาพ ${r.condition}` : ' · ยังไม่ได้ระบุสภาพ'}
+            {r.note ? ` · ${r.note}` : ''}
+          </div>
+          {(r.problems.length > 0 || r.flags.length > 0) && <div className="small">{[...r.problems, ...r.flags].join(' · ')}</div>}
+          {r.status === 'pending' && (
+            <div className="cat-price-actions">
+              <button className="small primary" disabled={busy || sheetBlocked(r).length > 0 || r.order_id.startsWith('?:')} onClick={() => decide([r.id], true)}>ยืนยันคืนเข้าสต็อก</button>
+              <button className="small" disabled={busy} onClick={() => decide([r.id], false)}>ไม่อนุมัติ / ข้าม</button>
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </li>
   );
 
@@ -689,16 +738,33 @@ function SheetReturnsCard({ onDone }: { onDone: () => void }) {
       <h2>คืนเข้าสต็อกจากชีตสแกน <span className="muted small">กดยืนยันก่อน จึงเข้าสต็อกและไฮไลท์แถวในชีต</span></h2>
       <p className="muted small">ที่มา: แท็บสแกนรับของ + รายการตีกลับ ในชีตติดตามของตีกลับ BigSeller · รวมออเดอร์ยกเลิกก่อนส่ง เพราะตัดสต็อกไปแล้ว · คลังตามรหัส SKU (PK → PK, BB → BB, CM → CM …)</p>
       <div className="cat-price-actions">
-        <button className="primary" disabled={busy} onClick={sync}>{busy ? 'กำลังดึง…' : 'ดึงรายการสแกนจากชีต'}</button>
-        {ready.length > 0 && <button disabled={busy} onClick={() => decide(ready.map((r) => r.id), true)}>{progress || `ยืนยันที่พร้อม ${ready.length} รายการ`}</button>}
+        <button className="primary" disabled={busy} onClick={sync}>{busy && !progress ? 'กำลังดึง…' : 'ดึงรายการสแกนจากชีต'}</button>
       </div>
       {!canWrite && <p className="small warn">ยังเขียนสถานะลงชีตไม่ได้จนกว่าจะตั้ง secret GOOGLE_SA_KEY และแชร์ชีตให้ service account{saEmail ? ` ${saEmail}` : ''} เป็นผู้แก้ไข · การยืนยันเข้าสต็อกยังทำได้</p>}
       {canWrite && saEmail && <p className="small muted">เขียนคอลัมน์สถานะคืนเข้าสต็อกด้วย {saEmail} หลังกดยืนยัน</p>}
-      {ready.length > 0 && (<><h3>รอยืนยัน {ready.length} รายการ</h3><ul className="small">{ready.map(line)}</ul></>)}
+      {selectable.length > 0 && (
+        <div className="row gap wrap" style={{ alignItems: 'center', margin: '8px 0' }}>
+          <label className="check">
+            <input type="checkbox" checked={allPicked} disabled={busy} onChange={(e) => toggleAll(e.target.checked)} />
+            เลือกทั้งหมด {selectable.length} รายการ
+          </label>
+          <span className="small muted">เลือกแล้ว {selected.length} ออเดอร์ · {selectedPieces} ชิ้น</span>
+          <button className="primary" disabled={busy || !selected.length} onClick={() => decide(selected.map((r) => r.id), true)}>
+            {progress || `ยืนยันที่เลือกเข้าสต็อก${selected.length ? ` ${selected.length} รายการ` : ''}`}
+          </button>
+        </div>
+      )}
+      {selectable.length > 0 && (
+        <>
+          <h3>รอยืนยัน {selectable.length} รายการ</h3>
+          <ul className="small">{readyShown.map(line)}</ul>
+          {selectable.length > 30 && <button className="small" onClick={() => setShowAllReady((v) => !v)}>{showAllReady ? 'ย่อรายการ' : `แสดงทั้งหมด ${selectable.length} รายการ`}</button>}
+        </>
+      )}
       {review.length > 0 && (
         <>
           <h3>ต้องดูก่อน {review.length} รายการ</h3>
-          <p className="small muted">รายการที่ยังไม่ได้ระบุสภาพ: เลือก "ครบ" ในช่องสภาพของชีต แล้วกดดึงใหม่ จะย้ายไปรอยืนยันรวม · หรือดูของแล้วกดยืนยันทีละรายการ</p>
+          <p className="small muted">เลือกทั้งหมดไม่รวมรายการนี้ · ของเสียหาย ไม่ครบ ผิดรุ่น จับคู่ไม่ได้ หรือไม่พบ SKU ให้ดูของแล้วยืนยันทีละรายการ</p>
           <ul className="small">{reviewShown.map(line)}</ul>
           {review.length > 20 && <button className="small" onClick={() => setShowAllReview((v) => !v)}>{showAllReview ? 'ย่อรายการ' : `แสดงทั้งหมด ${review.length} รายการ`}</button>}
         </>
@@ -707,9 +773,10 @@ function SheetReturnsCard({ onDone }: { onDone: () => void }) {
       {failed.length > 0 && (
         <>
           <h3>ยืนยันแล้ว แต่ชีตยังไม่ขึ้นสถานะ</h3>
+          <button className="small" disabled={busy} onClick={() => retry(failed.map((r) => r.id))}>{progress || `ลองเขียนชีตที่ค้าง ${failed.length} รายการ`}</button>
           <ul className="small">
             {failed.map((r) => (
-              <li key={r.id}>{r.order_id} · {r.sheet_status.replace(/^error:\s*/, '') || 'ยังไม่ได้เขียน'} <button className="small" onClick={() => retry(r.id)}>ลองเขียนชีตอีกครั้ง</button></li>
+              <li key={r.id}>{r.order_id} · {r.sheet_status.replace(/^error:\s*/, '') || 'ยังไม่ได้เขียน'} <button className="small" onClick={() => retry([r.id])}>ลองเขียนชีตอีกครั้ง</button></li>
             ))}
           </ul>
         </>

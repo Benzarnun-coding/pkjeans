@@ -70,6 +70,7 @@ export interface ReturnOrder {
 const today = () => new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
 const WAREHOUSE = new Set(['PK', ...SHOP_LOCS.map((l) => l.toUpperCase())]);
 const GOOD_CONDITION = 'ครบ';
+const BAD_CONDITION = /ไม่ครบ|เสียหาย|ผิดรุ่น/;
 const ALREADY = 'เคยคืนเข้าสต็อกแล้ว';
 /** Orders per confirm request. The number of queries doesn't grow with it; it keeps one press short. */
 export const MAX_DECIDE = 50;
@@ -150,10 +151,9 @@ export function isMissMatch(match: string, orderId: string): boolean {
   return !orderId || /❓|ไม่พบ/.test(match);
 }
 
-/** Only 'ครบ' may go in with the batch button; a blank or bad condition needs someone to look at that order. */
+/** Damaged / incomplete / wrong item stay off select-all and off a multi-order confirm. A blank condition is the usual scan and may go in the batch. */
 export function conditionFlags(condition: string): string[] {
-  if (!condition) return ['ยังไม่ได้ระบุสภาพ'];
-  return condition === GOOD_CONDITION ? [] : [`สภาพ: ${condition}`];
+  return BAD_CONDITION.test(condition) ? [`สภาพ: ${condition}`] : [];
 }
 
 /** Rows in สแกนรับของ that belong to this order (matched order ID in G, or scanned number in A). */
