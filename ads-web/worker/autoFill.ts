@@ -301,9 +301,11 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
       // Counted, so the share of bills a person is asked to check can be measured (the Discord post leaves no row).
       if (plan.warnings.length) await audit(env.DB, 'อัตโนมัติ', 'fill.check', String(r.order.no), { warnings: plan.warnings.map((w) => w.slice(0, 80)) }).catch(() => null);
       // No ตำบล on the bill: the customer is asked in the chat (dry run until Benz switches it on; tambonAsk.ts).
-      await askTambon(env as any, r.order, note.psid).catch((err) => console.error('tambon ask', err));
+      // Page two: the team answers its chats (Benz 2026-12-29), so nothing is asked there until "ส่งสรุปบิลให้ลูกค้า" is on.
+      const mayAsk = !second || (await loadPage2(env.DB)).send === 'on';
+      if (mayAsk) await askTambon(env as any, r.order, note.psid).catch((err) => console.error('tambon ask', err));
       // A phone that isn't a phone: the customer is asked for a new one (dry run until Benz switches it on; phoneAsk.ts).
-      if (plan.warnings.some((w) => w.includes(BAD_PHONE))) await askPhone(env as any, r.order, note.psid).catch((err) => console.error('phone ask', err));
+      if (mayAsk && plan.warnings.some((w) => w.includes(BAD_PHONE))) await askPhone(env as any, r.order, note.psid).catch((err) => console.error('phone ask', err));
       // Remembered for the draft cleanup: a possibly cancelled order left unsent for 7 days is deleted.
       if (plan.warnings.includes(CANCEL_HINT)) await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES (?, ?)").bind(`cancel_hint:${r.order.no}`, note.at).run().catch(() => null);
       return { status: 'filled', order_no: r.order.no, reasons: plan.warnings };
