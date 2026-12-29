@@ -227,6 +227,7 @@ Settings card "เพจสอง (Stm Shop) ทำงานเอง", six part
   3 at a time) from a main-page post a person passed in Discord, that graduated and has ≥ 5 Page365 orders: same picture and caption,
   page two's own ad set settings; a caption naming another model, or already running on page two, is skipped. All inside page two's cap.
   A launch Meta refused before its ad set existed is tried again after 3 days in the same (empty, paused) campaign; one that got further is left to a person.
+  One set can be opened between runs: `meta_capi` `page2_open_now` = `{"set": 4, "at": "<now, ISO>"}` is taken once by the next cron tick (:15 / :45), same switches and cap.
   Posts a person picks with "เปิดในเพจสอง" on `/studio/sets` (`page2_picks`, migration 0091) go before the proven ones, sold or not.
   Last result: `meta_capi` `page2_grow_last`, shown on the card.
 - **Guard** (`worker/page2Guard.ts`): before each page-two run our own count of its orders (Page365 bills or customers with a note) is

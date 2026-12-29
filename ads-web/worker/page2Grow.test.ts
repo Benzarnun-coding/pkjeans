@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { AUTO_WHO } from './autopilot.ts';
 import { loadPage2 } from './page2.ts';
-import { adName, GROW_MAX_TOTAL, growSecond, namesOther, provenPosts, type GrowOpts } from './page2Grow.ts';
+import { adName, GROW_MAX_TOTAL, growSecond, namesOther, provenPosts, takeOpenNow, type GrowOpts } from './page2Grow.ts';
 import { sqliteD1 } from './sqliteD1.ts';
 
 const NOW = new Date('2026-12-29T13:00:00Z');
@@ -97,6 +97,25 @@ test('a launch Meta refused before its ad set is tried again after 3 days in the
     assert.ok(calls.includes('createAdsetFrom c-new'));
     assert.deepEqual({ ...(raw.prepare('SELECT status, campaign_id, adset_id, ad_id FROM page2_ads').get() as any) }, { status: 'running', campaign_id: 'c-new', adset_id: 'as-new', ad_id: 'ad-new' });
   }
+});
+
+test('asked for between runs: that set only, no copy, no cap change, still inside the cap; the request is taken once and goes stale', async () => {
+  const winners = [{ id: 'k1', name: 'ดี', plan: 'p', detail: {} }];
+  const a = setup();
+  const r = await growSecond(a.d1, a.meta, await a.opts({ only: 1, winners, capDay: true }));
+  assert.equal(r.did.length, 1);
+  assert.match(r.did[0], /เปิดแอดทดสอบ 801\/3 ชุด#1/);
+  assert.ok(!a.calls.some((c) => c.startsWith('copyCampaign ')));
+  for (const [over, only] of [[{}, 5], [{ spent: 1980 }, 1]] as const) {
+    const b = setup(over);
+    await growSecond(b.d1, b.meta, await b.opts({ only }));
+    assert.deepEqual(b.calls, []);
+  }
+  const ask = (at: string) => a.raw.prepare("INSERT INTO meta_capi (key, value) VALUES ('page2_open_now', ?)").run(JSON.stringify({ set: 4, at }));
+  ask('2026-12-29T12:50:00Z');
+  assert.deepEqual([await takeOpenNow(a.d1, NOW), await takeOpenNow(a.d1, NOW)], [4, null]);
+  ask('2026-12-29T11:00:00Z');
+  assert.deepEqual([await takeOpenNow(a.d1, NOW), await takeOpenNow(a.d1, NOW)], [null, null]);
 });
 
 test('a winner is copied once: testing stage, start budget, then on', async () => {

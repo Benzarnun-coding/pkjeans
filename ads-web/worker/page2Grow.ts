@@ -33,6 +33,8 @@ export interface GrowOpts {
   /** Page two's ad spend per day; null = could not be read */
   spend: { date: string; spend: number }[] | null;
   now?: Date;
+  /** Asked for between runs (takeOpenNow): a test ad from this set only; no cap change, no copy */
+  only?: number;
 }
 export interface GrowResult { at: string; live: boolean; lines: string[]; did: string[] }
 
@@ -89,6 +91,16 @@ const base64 = (data: ArrayBuffer | number[]) => {
   return btoa(s);
 };
 
+/** A set Benz asked to open now (`page2_open_now` = {set, at}): taken once, whatever comes of it; over an hour old = dropped. */
+export async function takeOpenNow(db: D1Database, now = new Date()): Promise<number | null> {
+  const row = await db.prepare("DELETE FROM meta_capi WHERE key = 'page2_open_now' RETURNING value").first<{ value: string }>();
+  if (!row) return null;
+  try {
+    const v = JSON.parse(row.value), age = now.getTime() - Date.parse(v.at);
+    return Number.isInteger(v.set) && age >= -60_000 && age < 3_600_000 ? v.set : null;
+  } catch { return null; }
+}
+
 export async function growSecond(db: D1Database, meta: GrowMeta, o: GrowOpts): Promise<GrowResult> {
   const now = o.now ?? new Date(), at = now.toISOString();
   const lines: string[] = [], did: string[] = [];
@@ -97,7 +109,7 @@ export async function growSecond(db: D1Database, meta: GrowMeta, o: GrowOpts): P
   const audit = (action: string, target: string, detail: object) => db.prepare('INSERT INTO audit (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)').bind(at, 'autopilot', action, target, JSON.stringify(detail)).run();
   let cap = o.cfg.max_total;
 
-  await step('เพดานงบ', async () => {
+  if (!o.only) await step('เพดานงบ', async () => {
     if (!o.spend) { lines.push('เพดานงบ: อ่านค่าแอด 7 วันไม่ได้ ยังไม่ขยาย'); return; }
     const { mer, days } = await realMer(db, o.spend);
     const to = Math.min(nextCap(cap, o.goal.scale_pct), GROW_MAX_TOTAL);
@@ -120,7 +132,7 @@ export async function growSecond(db: D1Database, meta: GrowMeta, o: GrowOpts): P
   const budget = o.startBudget;
   const full = () => total + budget > cap;
 
-  await step('คัดลอกแอดชนะ', async () => {
+  if (!o.only) await step('คัดลอกแอดชนะ', async () => {
     if (!o.winners.length) { lines.push('คัดลอกแอดชนะ: ยังไม่มีแอดในกลุ่มทำเงินที่งบชนเพดานต่อแคมเปญ'); return; }
     const { results } = await db.prepare(`SELECT entity_id FROM proposals WHERE kind = 'dup' AND status IN ('failed', 'working') AND created_at >= ?`).bind(new Date(now.getTime() - MAX_TRIES_AFTER_MS).toISOString()).all<{ entity_id: string }>();
     const w = o.winners.find((x) => !results.some((r) => r.entity_id === x.id));
@@ -159,7 +171,7 @@ export async function growSecond(db: D1Database, meta: GrowMeta, o: GrowOpts): P
     if (used >= TEST_SLOTS) { lines.push(`แอดทดสอบใหม่: ครบ ${TEST_SLOTS} ช่องแล้ว รอกฎตัดสินตัวเดิม`); return; }
     const { ads } = await meta.activeAdPosts();
     const running = new Set(ads.map((a) => plain(a.message ?? '')).filter(Boolean));
-    const src = [...(await pickedPosts(db, now)), ...(await provenPosts(db, now))].find((s) => !running.has(plain(s.caption_text)));
+    const src = [...(await pickedPosts(db, now)), ...(await provenPosts(db, now))].find((s) => (!o.only || s.set_id === o.only) && !running.has(plain(s.caption_text)));
     if (!src) { lines.push('แอดทดสอบใหม่: ไม่มีโพสต์เหลือให้ลอง — เลือกเพิ่มได้ที่หน้า ห้องจับคู่ ปุ่ม "เปิดในเพจสอง"'); return; }
     if (full()) { lines.push(`แอดทดสอบใหม่: ${src.code} ชุด#${src.set_id} รอ — งบรวม ${total} + ${budget} จะเกินเพดาน ${cap}`); return; }
     // Page two's own running picture ad gives the audience, the page and the chat settings: same model first.

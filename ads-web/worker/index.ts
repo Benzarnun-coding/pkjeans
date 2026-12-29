@@ -58,7 +58,7 @@ import { aiEnabled, askAI, botErrors, botRateText, citeKey, INSIGHT_SYSTEM, insi
 import { editKb, fixedBefore, kbMessage, kbModal, rewriteKb, kbPasteText, listKb, markApplied, postBot, proposeItems, repeatsText, setKbStatus, speaker, type KbItem, type KbPage } from './botKb.ts';
 import { checkDoc, docIdFrom, docLive, docText, loadDocSettings, saveDocSettings, serviceEmail, writeDoc } from './botKbDoc.ts';
 import { pollSecond } from './page2Poll.ts';
-import { growSecond, namesOther, realMer, type GrowMeta } from './page2Grow.ts';
+import { growSecond, namesOther, realMer, takeOpenNow, type GrowMeta } from './page2Grow.ts';
 import { closeCase, customerName, serviceAlerts, servicePreview } from './serviceAlert.ts';
 import { familyStats, postIdeas, postIdeasText, spendForUploadedDays } from './postIdeas.ts';
 import { dayNet, goalLastDay, goalStatus, monthDates, nextCap, type DayNet, type GoalStatus } from './goal.ts';
@@ -760,6 +760,20 @@ async function secondRun(env: Env, trigger: string, forceDry = false, capDay = f
   return report;
 }
 
+/** A page-two test ad asked for between runs (`page2_open_now`, page2Grow.ts): same switches, cap and checks as after a run. */
+async function openNow(env: Env): Promise<void> {
+  const set = await takeOpenNow(env.DB);
+  const meta = set ? metaFor2(env) : null;
+  if (!set || !meta || !(await loadSplit(env.DB)).on) return;
+  const [cfg, main] = await Promise.all([loadPage2(env.DB), loadSettings(env.DB)]);
+  const live = cfg.grow === 'on' && cfg.rules === 'on' && !main.dry_run && !main.kill_switch;
+  const g = await growSecond(env.DB, meta as GrowMeta, { live, capDay: false, cfg, pageId: page2Id(env), goal: main.goal, winners: [], spend: null, only: set,
+    startBudget: Math.max(main.guardrails.start_daily_budget ?? DUP_START_BUDGET, main.guardrails.min_daily_budget) });
+  await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('page2_grow_last', ?)").bind(JSON.stringify(g)).run();
+  await env.DB.prepare("DELETE FROM meta_cache WHERE key LIKE 'page2camp3:%' OR key LIKE 'p2:%'").run();
+  if (g.did.length) await pushDiscord(`🤖 **เพจสอง (Stm Shop) เปิดแอดนอกรอบ**\n${g.did.map((t) => `• ${t}`).join('\n')}`, env.DISCORD_WEBHOOK_URL).catch(() => false);
+}
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
@@ -814,6 +828,7 @@ export default {
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     // Page two's chats, when no main-page delivery has read them lately (page2Poll.ts).
     if (env.DEV_MOCK_META !== 'true') ctx.waitUntil(pollSecond(env).catch((err) => console.error('page two poll', err)));
+    ctx.waitUntil(openNow(env).catch((err) => console.error('page two open now', err)));
     if (event.cron === COSTS_CRON) {
       ctx.waitUntil(studioImport(env).catch((err) => console.error('studio import', err)));
       ctx.waitUntil(purgeChats(env.DB).then(() => sendChatReport(env, 'yesterday')).then(() => (aiEnabled(env) ? sendChatInsights(env, 'yesterday').catch((err) => console.error('insights', err)).then(() => sendChatInsights(env, 'yesterday', 'second')) : null)).catch((err) => console.error('chat report', err)));
