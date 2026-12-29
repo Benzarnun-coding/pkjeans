@@ -83,6 +83,26 @@ export async function pickedPosts(db: D1Database, now: Date): Promise<Source[]> 
 export const adName = (code: string, set_id: number, caption: string) =>
   [code, ...new Set([...caption.matchAll(/(\d)\s*ตัว\s*(\d{3,4})(?!\d)/g)].map((m) => `${m[1]}ตัว${m[2]}`)), `ชุด#${set_id} (Grok) [Stm Shop]`].join(' ');
 
+/**
+ * The headline and the chat greeting come from the template ad, so they may name ITS product: 801/3 was built with
+ * "แสล็คชาย รุ่น CK 3 ตัว 599" (2026-12-29, caught before it was on). Both are replaced by words that fit any product, the
+ * ones the main page's own 801/3 test ads use.
+ */
+export function neutralWords(spec: any): any {
+  const s = JSON.parse(JSON.stringify(spec));
+  if (!s.link_data) return s;
+  s.link_data.name = 'แชทใน Messenger';
+  delete s.link_data.description; delete s.link_data.caption;
+  s.link_data.page_welcome_message = JSON.stringify({
+    type: 'VISUAL_EDITOR', version: 2, landing_screen_type: 'welcome_message', media_type: 'text',
+    text_format: { customer_action_type: 'ice_breakers', message: {
+      text: 'ขออนุญาตแจ้งเงื่อนไขการสั่งซื้อ\n1.สี และ ไซส์\n2.ชื่อ ที่อยู่ เบอร์ติดต่อ\n3.รายละเอียดการชำระ (โอน หรือ ปลายทาง)',
+      ice_breakers: [{ title: 'สามารถแกะก่อนจ่ายได้ไหม', response: '' }, { title: 'สนใจสั่งซื้อ', response: '' }],
+    } },
+  });
+  return s;
+}
+
 const plain = (s: string) => s.replace(/\s+/g, '').slice(0, 80);
 const base64 = (data: ArrayBuffer | number[]) => {
   const b = data instanceof ArrayBuffer ? new Uint8Array(data) : Uint8Array.from(data);
@@ -201,7 +221,7 @@ export async function growSecond(db: D1Database, meta: GrowMeta, o: GrowOpts): P
         if (cbo) await meta.setDailyBudget(campaign, budget);
         const adset = await meta.createAdsetFrom(tpl.adset_id, campaign, name, cbo ? null : budget);
         await db.prepare('UPDATE page2_ads SET adset_id = ? WHERE set_id = ?').bind(adset, src.set_id).run();
-        const ad = await meta.createAd(adset, name, await meta.createCreative(name, buildSpec(tpl.spec, src.caption_text, hash)), 'ACTIVE');
+        const ad = await meta.createAd(adset, name, await meta.createCreative(name, neutralWords(buildSpec(tpl.spec, src.caption_text, hash))), 'ACTIVE');
         await applyMoves(db, [{ campaign_id: campaign, name, from: null, to: 'experiment' }], at, 'second');
         await meta.setStatus(adset, 'ACTIVE');
         await meta.setStatus(campaign, 'ACTIVE');

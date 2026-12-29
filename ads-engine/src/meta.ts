@@ -71,11 +71,20 @@ export class MetaClient {
     return body as T;
   }
 
-  private async post(path: string, params: Record<string, string>): Promise<any> {
+  /** Pause before a write Meta asked to space out; tests set it to 0. */
+  static spacingMs = 31_000;
+
+  private async post(path: string, params: Record<string, string>, tries = 3): Promise<any> {
     const form = new URLSearchParams({ ...params, access_token: this.token });
     const res = await fetch(`${this.api}/${path}`, { method: 'POST', body: form });
     const body: any = await res.json();
     if (!res.ok || body.error) {
+      // "1 calls per 30 seconds" on the same campaign (2026-12-29: 801/3 was built, then refused its last step, switching
+      // on). Meta did nothing with a call refused this way, so the same one is sent again after the gap it asks for.
+      if (Number(body.error?.error_subcode) === 4841018 && tries > 1) {
+        await new Promise((r) => setTimeout(r, MetaClient.spacingMs));
+        return this.post(path, params, tries - 1);
+      }
       throw new Error(`Meta POST ${path}: ${metaError(body) || res.statusText}`);
     }
     return body;

@@ -58,3 +58,16 @@ test("a built ad set says whether Meta may go beyond the audience: the template'
     }
   } finally { globalThis.fetch = real; }
 });
+
+test('a write Meta wants 30 seconds apart is sent again after the gap; any other refusal is not, and it gives up after 3', async () => {
+  const real = globalThis.fetch, gap = MetaClient.spacingMs;
+  MetaClient.spacingMs = 0;
+  try {
+    for (const [codes, sent, ok] of [[[4841018, 0], 2, true], [[1870227], 1, false], [[4841018, 4841018, 4841018, 0], 3, false]] as const) {
+      let n = 0;
+      globalThis.fetch = (async () => { const c = codes[n++]; return { ok: !c, statusText: '', json: async () => (c ? { error: { message: 'no', error_subcode: c } } : { success: true }) } as Response; }) as typeof fetch;
+      const r = await new MetaClient('t', 'act_1').setStatus('c', 'ACTIVE').then(() => true, () => false);
+      assert.deepEqual([n, r], [sent, ok]);
+    }
+  } finally { globalThis.fetch = real; MetaClient.spacingMs = gap; }
+});

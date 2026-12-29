@@ -29,7 +29,7 @@ function setup(over: any = {}) {
   const meta: any = {
     listEntities: async () => [{ id: 'k1', level: 'campaign', campaign_id: 'k1', status: 'ACTIVE', name: 'x', daily_budget: over.spent ?? 1740 }],
     activeAdPosts: async () => ({ ads: [{ ad_id: 'v', campaign_name: '801 วิดีโอ', message: 'x' }, { ad_id: 'a', campaign_name: '501', message: over.running ?? 'y' }], post_error: null }),
-    adTemplate: async (id: string) => ({ name: id, adset_id: 's1', campaign_id: 'k1', spec: id === 'v' ? { page_id: 'P2', video_data: {} } : { page_id: over.page ?? 'P2', link_data: { message: 'old', image_hash: 'h0' } } }),
+    adTemplate: async (id: string) => ({ name: id, adset_id: 's1', campaign_id: 'k1', spec: id === 'v' ? { page_id: 'P2', video_data: {} } : { page_id: over.page ?? 'P2', link_data: { message: 'old', image_hash: 'h0', name: 'แสล็ค CK 3 ตัว 599', description: 'CK', page_welcome_message: '{"text":"สนใจแสล็ค CK"}' } } }),
     verifiedAdvertiser: async () => true, copyObjects: async () => ({ adsets: ['s'], ads: [{ id: 'a', adset_id: 's' }] }),
     copyCampaign: log('copyCampaign', { id: 'new', children: ['n1'] }), uploadImage: log('uploadImage', 'h1'), copyCampaignOnly: log('copyCampaignOnly', 'c-new'), rename: log('rename'),
     campaignHasBudget: async () => true, setDailyBudget: log('setDailyBudget'), setStatus: log('setStatus'),
@@ -60,6 +60,7 @@ test('live: one test ad on page two\'s own page, in experiment before it is on, 
   const { d1, raw, calls, meta, opts } = setup();
   await growSecond(d1, meta, await opts());
   assert.match(calls.find((c) => c.startsWith('createCreative'))!, /"page_id":"P2".*3 ตัว 549.*h1/);
+  assert.doesNotMatch(calls.find((c) => c.startsWith('createCreative'))!, /CK|599/); // nothing of the template's product
   assert.equal(calls.at(-1), 'setStatus c-new ACTIVE');
   assert.equal((raw.prepare("SELECT stage_id FROM campaigns WHERE campaign_id = 'c-new'").get() as any).stage_id, 'experiment');
   const n = calls.length;
