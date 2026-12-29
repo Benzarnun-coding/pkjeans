@@ -1,6 +1,6 @@
 # thai-sme-pos
 
-Direction: e-commerce system for Thai SMEs. The React app in `src/` is an early cafe-POS prototype; the active work is `ads-engine/` and `ads-web/`.
+Direction: e-commerce system for Thai SMEs. The work is in `ads-engine/` and `ads-web/` (the early cafe-POS prototype was removed 2026-12-29).
 
 ## Working rules (Benz 2026-10-15: keep the work orderly before adding more)
 
