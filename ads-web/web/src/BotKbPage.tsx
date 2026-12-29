@@ -46,8 +46,8 @@ function DocCard({ onChange }: { onChange: () => void }) {
         ระบบเขียนทับทั้ง Doc จากคำตอบที่อนุมัติ (อย่าแก้ใน Doc เอง แก้ที่หน้านี้) · Business AI → แหล่งที่มา → Google Drive ต้องเลือก Doc นี้
         {d.sa_email ? <> · แชร์ Doc ให้ <b>{d.sa_email}</b> เป็นผู้แก้ไข</> : ' · ยังไม่ได้ตั้ง secret GOOGLE_SA_KEY'}
       </p>
-      <div className="row">
-        <input style={{ flex: 1 }} placeholder="ลิงก์ Google Doc" value={link} onChange={(e) => setLink(e.target.value)} />
+      <div className="row wrap">
+        <input style={{ flex: '1 1 220px', minWidth: 0 }} placeholder="ลิงก์ Google Doc" value={link} onChange={(e) => setLink(e.target.value)} />
         <button className="ghost" disabled={busy} onClick={() => run(async () => { await call('PUT', '/api/botkb/doc', { doc_id: link }); return 'บันทึกลิงก์แล้ว'; })}>บันทึก</button>
         <button className="ghost" disabled={busy || !d.doc_id} onClick={() => run(async () => { const r = await call<{ title: string; chars: number }>('POST', '/api/botkb/doc/check'); return `เปิด Doc ได้: "${r.title}" (${r.chars} ตัวอักษร)`; })}>ตรวจสิทธิ์</button>
         <button disabled={busy || !d.doc_id || !d.has_key} onClick={() => {

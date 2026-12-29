@@ -328,7 +328,7 @@ label.check input { flex: none; margin-top: 3px; }
 .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
 .panel-head h3 { margin: 0; }
 .plain-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
 .form-grid select, .form-grid .field-btn { width: 100%; }
 .field-btn { justify-content: space-between; font-weight: 400; }
 .field-note { color: var(--text-2); font-weight: 400; font-size: 14px; padding: 8px 0; }
@@ -399,8 +399,8 @@ label.check input { flex: none; margin-top: 3px; }
 .ideas-foot { margin-top: 28px; text-align: center; }
 
 /* ---------- rules / products / settings / history (existing pages) ---------- */
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 8px 0; }
-.grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 12px 0; }
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 8px 0; }
+.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
 .editor > input { width: 100%; margin-top: 8px; }
 .chips, .suggest { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
 .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; background: var(--surface-2); border-radius: 999px; padding: 3px 4px 3px 10px; border: 1px solid var(--border); box-shadow: none; min-height: 0; }
@@ -477,7 +477,7 @@ main > .sticky-actions { background: var(--bg); }
   .search { min-width: 0; flex-basis: 100%; }
   .bulk-bar { bottom: 12px; gap: 8px; padding: 8px 8px 8px 12px; }
   .bulk-budget .muted { display: none; }
-  .grid2, .grid3, .form-grid { grid-template-columns: 1fr; }
+  .grid2, .grid3, .form-grid { grid-template-columns: minmax(0, 1fr); }
   .econ { grid-template-columns: 1fr 1fr; }
   .mini-kpis { grid-template-columns: repeat(2, 1fr); }
   .drawer { width: 100%; }
@@ -979,7 +979,7 @@ tr:hover .po-label-btn { opacity: 1; }
 .cat-price-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 
 /* /botkb — answer bank for Meta's Business AI */
-.kb-page { max-width: 880px; margin: 0 auto; padding: 24px 16px 64px; display: grid; gap: 16px; }
+.kb-page { max-width: 880px; margin: 0 auto; padding: 24px 16px 64px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .kb-head h1 { margin: 6px 0 4px; font-size: 24px; }
 .trial-box { margin: 8px 0; display: grid; gap: 4px; }
 .grok-row { display: flex; gap: 8px; align-items: flex-start; list-style: none; }
@@ -1222,4 +1222,9 @@ button.po-back { font-size: 20px; padding: 4px 10px; }
   .skup-step .skup-track { grid-column: 1 / -1; grid-row: 2; height: 16px; }
   .skup-detail { padding-left: 4px; }
   .skup-hero { font-size: 34px; }
+}
+
+/* iOS zooms the page when a field under 16px gets focus. !important: many fields set their own smaller size. */
+@media (max-width: 760px), (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']), select, textarea { font-size: 16px !important; }
 }

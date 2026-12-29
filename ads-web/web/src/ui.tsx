@@ -1,6 +1,18 @@
 // Shared UI: in-app confirm dialog and toasts (instead of the browser's confirm/alert), modal, side drawer, icons.
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+
+// ---- one tab's crash stays in that tab ----
+
+/** Without this, an error while drawing one tab blanks the whole page until a reload. Give it key={tab} so another tab starts clean. */
+export class TabBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return <div className="error">หน้านี้แสดงไม่ได้: {this.state.error.message} <button className="ghost small" onClick={() => this.setState({ error: null })}>ลองใหม่</button></div>;
+  }
+}
 
 // ---- confirm + toast ----
 

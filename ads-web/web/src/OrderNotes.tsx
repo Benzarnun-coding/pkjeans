@@ -19,6 +19,9 @@ const VERDICT: Record<NoteCheck['verdict'], [string, string]> = {
 const todayBkk = () => new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
 const thaiDay = (iso: string) => new Date(`${iso}T00:00:00+07:00`).toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Bangkok' });
 
+/** GET that fails on an error answer, so an { error } body never lands in a card's state (it has none of the fields the card reads: that blanked the page). */
+const getJson = async (url: string) => { const r = await fetch(url); const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error ?? `โหลดไม่ได้ (${r.status})`); return j; };
+
 /** The tab: last 7 days to pick from (with how many notes each), today refreshed every minute. */
 export function OrderNotesPage() {
   const [date, setDate] = useState(todayBkk);
@@ -166,7 +169,7 @@ function DaySales({ date, refresh }: { date: string; refresh: number }) {
 function AutoSwitch() {
   const { toast } = useUi();
   const [on, setOn] = useState<boolean | null>(null);
-  useEffect(() => { fetch('/api/order-notes/auto').then((r) => r.json()).then((j) => setOn(!!j.on)).catch(() => {}); }, []);
+  useEffect(() => { getJson('/api/order-notes/auto').then((j) => setOn(!!j.on)).catch(() => {}); }, []);
   async function flip() {
     const r = await fetch('/api/order-notes/auto', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: !on }) });
     const j = await r.json();
@@ -190,7 +193,7 @@ const EDIT_TH: Record<string, string> = { size: 'ไซส์', items: 'รุ�
 /** How the bills behind the notes ended up in Page365 (worker/fillAudit.ts), per day. */
 function Accuracy({ refresh }: { refresh: number }) {
   const [d, setD] = useState<{ days: AccDay[]; edited: { no: number; date: string; edits: string[] }[] } | null>(null);
-  useEffect(() => { fetch('/api/order-notes/accuracy?days=7').then((r) => r.json()).then(setD).catch(() => {}); }, [refresh]);
+  useEffect(() => { getJson('/api/order-notes/accuracy?days=7').then(setD).catch(() => {}); }, [refresh]);
   if (!d || !d.days.some((x) => x.checked)) return null;
   const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : '–');
   const reasons: Record<string, { n: number; kept: number }> = {};
@@ -225,7 +228,7 @@ function CleanupSwitch() {
   const { toast } = useUi();
   const [st, setSt] = useState<{ on: boolean; preview: { no: number; reason: string; action: string }[] } | null>(null);
   const [open, setOpen] = useState(false);
-  const load = () => fetch('/api/order-notes/cleanup').then((r) => r.json()).then(setSt).catch(() => {});
+  const load = () => getJson('/api/order-notes/cleanup').then(setSt).catch(() => {});
   useEffect(() => { load(); }, []);
   async function flip() {
     const r = await fetch('/api/order-notes/cleanup', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: !st?.on }) });
@@ -268,7 +271,7 @@ function CorrectionSwitch() {
   const [on, setOn] = useState<boolean | null>(null);
   const [rows, setRows] = useState<CorrectionRow[] | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { fetch('/api/order-notes/correction?limit=0').then((r) => r.json()).then((j) => setOn(j.on)).catch(() => {}); }, []);
+  useEffect(() => { getJson('/api/order-notes/correction?limit=0').then((j) => setOn(j.on)).catch(() => {}); }, []);
   async function more() {
     setBusy(true);
     try {
@@ -673,7 +676,7 @@ function AutoReadySwitch() {
   const { toast } = useUi();
   const [st, setSt] = useState<{ ready_mode: 'on' | 'dry'; ready_dry: { no: number; total: number; items: number; would_at: string }[] } | null>(null);
   const [open, setOpen] = useState(false);
-  const load = () => fetch('/api/order-notes/auto-send').then((r) => r.json()).then(setSt).catch(() => {});
+  const load = () => getJson('/api/order-notes/auto-send').then(setSt).catch(() => {});
   useEffect(() => { load(); }, []);
   async function flip() {
     const on = st?.ready_mode !== 'on';
@@ -702,7 +705,7 @@ function AutoSendSwitch() {
   const { toast } = useUi();
   const [st, setSt] = useState<{ mode: 'on' | 'dry'; wait_min: number; dry: { no: number; total: number; items: number; would_at: string }[] } | null>(null);
   const [open, setOpen] = useState(false);
-  const load = () => fetch('/api/order-notes/auto-send').then((r) => r.json()).then(setSt).catch(() => {});
+  const load = () => getJson('/api/order-notes/auto-send').then(setSt).catch(() => {});
   useEffect(() => { load(); }, []);
   async function flip() {
     const on = st?.mode !== 'on';

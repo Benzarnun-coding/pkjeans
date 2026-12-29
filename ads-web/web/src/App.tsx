@@ -15,7 +15,7 @@ import { ALL, NONE, defaultStageTab, type StageTab } from './StageTabs.tsx';
 import { SectionEditor } from './SectionEditor.tsx';
 import { SettingsPage } from './SettingsPage.tsx';
 import { UsersPage } from './UsersPage.tsx';
-import { Icon, Modal, useUi } from './ui.tsx';
+import { Icon, Modal, TabBoundary, useUi } from './ui.tsx';
 import { HomeLogo, SiteNav } from './SiteNav.tsx';
 
 type Tab = 'overview' | 'sales' | 'chatlog' | 'ideas' | 'competitors' | 'rules' | 'products' | 'history' | 'settings' | 'users';
@@ -121,6 +121,14 @@ export function App() {
     }
   }
 
+  // Phones show 3–4 tabs at a time: bring the open one into view (links and back/forward open tabs further right).
+  const tabsRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = tabsRef.current;
+    const on = nav?.querySelector<HTMLElement>('button.on');
+    if (nav && on) nav.scrollLeft = on.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2;
+  }, [tab, me?.role, ideas.list?.length]);
+
   const go = (t: Tab) => {
     if (t !== tabFromHash()) history.pushState(null, '', t === 'overview' ? location.pathname + location.search : `#${t}`);
     setTab(t);
@@ -164,7 +172,7 @@ export function App() {
         )}
       </header>
 
-      <nav className="tabs" aria-label="เมนู">
+      <nav className="tabs" aria-label="เมนู" ref={tabsRef}>
         {[...TABS, ...(me?.role === 'owner' ? [['users', 'ผู้ใช้'] as [Tab, string]] : [])].map(([id, label]) => (
           <button key={id} className={tab === id ? 'on' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => go(id)}>
             {label}
@@ -183,6 +191,7 @@ export function App() {
         {error && <div className="error">{error} <button className="ghost small" onClick={refresh}>ลองใหม่</button></div>}
         {data?.meta_warning && <div className="banner">{data.meta_warning} · กำลังแสดงข้อมูลเมื่อ {when(data.meta_fetched_at)}</div>}
         {!data && !error && tab !== 'history' && tab !== 'settings' && tab !== 'chatlog' && <Skeleton />}
+        <TabBoundary key={tab}>
         {tab === 'overview' && data && (
           <div className={loading ? 'loading' : ''}>
             <Overview
@@ -205,6 +214,7 @@ export function App() {
         {tab === 'history' && <History stages={data?.stages ?? []} />}
         {tab === 'users' && <UsersPage />}
         {tab === 'settings' && <SettingsPage costsLoaded={data?.costs_loaded ?? 0} campaignNames={data?.campaigns.map((c) => c.name) ?? []} onSaved={load} />}
+        </TabBoundary>
       </main>
 
       {openCampaign && data && (
