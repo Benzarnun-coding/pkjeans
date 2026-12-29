@@ -884,7 +884,7 @@ async function rulesRun(env: Env, morning: boolean, trigger: string): Promise<vo
     // Monday and Thursday morning: อูนิ's new-post ideas for Max (postIdeas.ts).
     .then(() => (morning && (day === 1 || day === 4) ? sendPostIdeas(env).catch((err) => console.error('ideas', err)) : null))
     // Monday and Thursday: อูนิ's fixes for Meta's Business AI, each with approve / reject buttons (botKb.ts).
-    .then(() => (morning && (day === 1 || day === 4) && aiEnabled(env) ? kbRound(env, 'fix').catch((err) => console.error('kb', err)).then(() => kbRound(env, 'fix', 'second')).catch((err) => console.error('kb page two', err)) : null))
+    .then(() => (morning && (day === 1 || day === 4) && aiEnabled(env) ? kbRound(env, 'fix').catch((err) => console.error('kb', err)).then(async () => { if (await docLive(env, 'second')) await kbRound(env, 'fix', 'second'); }).catch((err) => console.error('kb page two', err)) : null))
     // 20:00: how today is doing against the goal's daily pace.
     .then(() => (!morning ? eveningPace(env).catch((err) => console.error('pace', err)) : null))
     // 20:00, after the run: what changed in the ads today, for Max (adsDigest.ts).

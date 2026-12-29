@@ -138,7 +138,7 @@ After answer-bank fix #13: a customer said they got a zip instead of buttons and
 ## Which page (2026-11-27)
 
 - `pageOf` (`worker/webhook.ts`) takes only the shop's page, `P365_PAGE_ID` (default `115748303500549`, the same id the Page365 fill and Meta purchases use), from the token's `me/accounts`. It used to take the first page listed. Once the System User is given a second page, Meta may list that one first, and name hashes, webhook status and the connect button would have moved to it quietly. If the shop page isn't in the list, they stop (connect says so) and don't switch to another page.
-- Page two (Stm Shop, 2026-12-29): its customers are in `second_psids`, messages to them go out with page two's token (`pageFor`), and the main page's numbers leave them out. Page two gets its own line in the 07:30 report and its own answer bank (`bot_kb.page`, switch on `/botkb`): its fixes come from its own chats, and its Google Doc (`settings.botkb_doc2`) must be a different file from the main page's. `docs/backoffice.md`, "Page two works by itself".
+- Page two (Stm Shop, 2026-12-29): its customers are in `second_psids`, messages to them go out with page two's token (`pageFor`), and the main page's numbers leave them out. Page two gets its own line in the 07:30 report and its own answer bank (`bot_kb.page`, switch on `/botkb`): its fixes come from its own chats, and its Google Doc (`settings.botkb_doc2`) must be a different file from the main page's. Page two has no bot yet: the team answers (Benz 2026-12-29), so its Mon/Thu round runs only once that Doc is switched on. `docs/backoffice.md`, "Page two works by itself".
 
 ## Data deletion requests (2026-12-10)
 
