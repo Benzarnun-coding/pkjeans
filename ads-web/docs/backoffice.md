@@ -219,7 +219,8 @@ Settings card "เพจสอง (Stm Shop) ทำงานเอง", six part
   without a chat (`POST orders/offline.json`, the orders page's "เปิดบิล" button), named `P2-<Facebook name>`, then items, then address.
   The name stays (no PK-1234 prefix; ⛔ still goes in front). Before opening: the bill of this note, of the customer's last note, or one
   an admin opened under the same name (they write "p2stm shop-<name>", often the first name only) is used instead; an empty admin bill of the same minutes that doesn't clearly fit asks a person, never a second bill. Its customers are never asked for a missing ตำบล or phone in the chat while `send` isn't on: the team answers. A corrected summary rewrites that same bill (`noteCorrection.ts`), the P2- name stays.
-  On = notes typed after the switch. Trial results: `page2_dry`.
+  A bill it isn't sure of (filled with a warning, or not fillable) gets `⛔เช็กก่อน` in front of its name (`worker/page2Mark.ts`), beside the
+  main page's ⛔ขาดตำบล/⛔ขาดอำเภอ; a person takes it off. On = notes typed after the switch. Trial results: `page2_dry`.
 - **โตเอง** (`grow`, `worker/page2Grow.ts`, migration 0090 `page2_ads`): after each page-two rule run, real only when กฎแอด is ทำจริง too. (1) Monday
   morning: real 7-day MER (≥ 6 uploaded days) ≥ `goal.scale_mer` → its cap +`scale_pct`, by itself up to 5,000. (2) A winner at the
   per-campaign cap (the main page's `dup` test) is copied into testing, one a run. (3) A test ad (start budget, stage experiment, one a run,

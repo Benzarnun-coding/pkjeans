@@ -5,6 +5,7 @@
 // Page365 and presses "ส่งบิล". Switch: meta_capi key auto_fill (on/off), on the settings page.
 
 import { autoSendStep, queueSend, readySweep } from './autoSend.ts';
+import { markStep, markUnsure } from './page2Mark.ts';
 import { queueSecond, secondSendStep } from './page2Send.ts';
 import { flagStep } from './addressFlag.ts';
 import { askTambon } from './tambonAsk.ts';
@@ -259,6 +260,7 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
         return { status: 'filled', order_no: r.order.no, reasons: [r.change ? `แก้บิลตามสรุปใหม่: ${r.change}` : 'แก้บิลตามสรุปใหม่'] };
       } catch (err: any) {
         if (err instanceof P365Error && err.kind === 'session') throw err;
+        await markIfSecond(env, note, draft);
         const why = [`แก้บิล #${draft.no} ตามสรุปใหม่ไม่ได้: ${err?.message ?? err}`];
         await markFill(env.DB, note.mid, { by: 'auto', order_no: draft.no, error: `ต้องให้คนดู: ${why[0]}` }).catch(() => null);
         await tell(env, note, draft, name, why);
@@ -266,6 +268,7 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
       }
     }
     if (got.why) {
+      await markIfSecond(env, note, draft);
       await markFill(env.DB, note.mid, { by: 'auto', order_no: draft.no, error: `ต้องให้คนดู: ${got.why}` }).catch(() => null);
       await tell(env, note, draft, name, [got.why]);
       return { status: 'needs_person', order_no: draft.no, reasons: [got.why] };
@@ -295,6 +298,7 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
     if (!plan.problems.length && plan.order) {
       const r = await applyFill(env, note, { plan, address: plan.address, allowWarnings: true });
       await markFill(env.DB, note.mid, { by: 'auto', order_no: r.order.no, error: null });
+      if (plan.warnings.length) await markIfSecond(env, note, r.order);
       if (plan.warnings.length) await tell(env, note, r.order, name, plan.warnings, true);
       // Nothing to check: the bill is sent to the customer by itself after a wait (autoSend.ts; dry run until switched on).
       // Page two's customer has no chat in Page365: its bills have their own step (page2Send.ts).
@@ -311,6 +315,7 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
       if (plan.warnings.includes(CANCEL_HINT)) await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES (?, ?)").bind(`cancel_hint:${r.order.no}`, note.at).run().catch(() => null);
       return { status: 'filled', order_no: r.order.no, reasons: plan.warnings };
     }
+    await markIfSecond(env, note, draft);
     const why = plan.problems.length ? plan.problems : ['ไม่เจอร่างบิล'];
     // Shown on the note's row in the Log tab too, not only in Discord.
     await markFill(env.DB, note.mid, { by: 'auto', order_no: draft.no, error: `ต้องให้คนดู: ${why.join(' · ')}` }).catch(() => null);
@@ -324,11 +329,17 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
       await sessionAlarm(env, msg).catch(() => null);
       return { status: 'waiting', order_no: draft?.no ?? null, reasons: [msg] };
     }
+    if (draft) await markIfSecond(env, note, draft);
     const why = draft ? [`ร่าง #${draft.no} เปิดแล้ว แต่ใส่รายละเอียดไม่สำเร็จ: ${msg}`] : [msg];
     await markFill(env.DB, note.mid, { by: 'auto', order_no: draft?.no ?? null, error: `ต้องให้คนดู: ${why.join(' · ')}` }).catch(() => null);
     await tell(env, note, draft, name, why).catch(() => null);
     return { status: 'needs_person', order_no: draft?.no ?? null, reasons: why };
   }
+}
+
+/** Page two's bill the system isn't sure of: ⛔เช็กก่อน in front of its name (page2Mark.ts). Never stops the fill. */
+async function markIfSecond(env: AutoEnv, note: StoredNote, bill: P365Order): Promise<void> {
+  try { if (await isSecondPsid(env.DB, note.psid)) await markUnsure(env, bill.id); } catch (err) { console.error('page two mark', err); }
 }
 
 /** What a fill of page two's note would do, from reads only: no draft opened, the address not read (that costs AI). */
@@ -382,6 +393,7 @@ export async function sweepNotes(env: AutoEnv, opts: { force?: boolean } = {}): 
   await env.DB.prepare("INSERT OR REPLACE INTO meta_capi (key, value) VALUES ('fill_sweep_at', ?)").bind(new Date().toISOString()).run();
   await autoSendStep(env).catch((err) => console.error('auto send', err));
   await secondSendStep(env as any).catch((err) => console.error('page two send', err));
+  await markStep(env).catch((err) => console.error('page two mark', err));
   await readySweep(env).catch((err) => console.error('ready sweep', err));
   // ⛔ขาดตำบล/⛔ขาดอำเภอ off a bill once its address is complete (addressFlag.ts).
   await flagStep(env).catch((err) => console.error('address flag', err));
