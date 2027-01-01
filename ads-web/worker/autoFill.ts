@@ -202,6 +202,9 @@ export interface AutoResult { status: 'filled' | 'needs_person' | 'skipped' | 'w
 
 /** Note state while its draft is open but not filled yet: the sweep finishes it (counted, gives up after 3 tries). */
 export const OPENED = 'เปิดร่างแล้ว · รอใส่รายละเอียด';
+/** Meta refused for too many calls (app, user or account limit), not for what was asked. */
+export const metaLimited = (msg: string) => /^Meta\b.*(?:request limit reached|\(#(?:4|17|32|613)\))/i.test(msg);
+
 /** Note state while Page365 can't be reached (no or expired login): the sweep opens the draft once it can. */
 export const WAITING = 'รอเปิดร่าง';
 
@@ -327,6 +330,12 @@ export async function autoFillNote(env: AutoEnv, note: StoredNote, opts: { force
     if (err instanceof P365Error && err.kind === 'session') {
       await markFill(env.DB, note.mid, { by: 'auto', order_no: draft?.no ?? null, error: `${WAITING}: ${msg}` }).catch(() => null);
       await sessionAlarm(env, msg).catch(() => null);
+      return { status: 'waiting', order_no: draft?.no ?? null, reasons: [msg] };
+    }
+    // Meta's call limit (31 Dec: 10 of page two's notes in 8 minutes went to a person for it): it passes by itself, so the
+    // note waits and the sweep does it. The watchdog names page two's notes that wait over an hour.
+    if (metaLimited(msg)) {
+      await markFill(env.DB, note.mid, { by: 'auto', order_no: draft?.no ?? null, error: `${WAITING}: ${msg}` }).catch(() => null);
       return { status: 'waiting', order_no: draft?.no ?? null, reasons: [msg] };
     }
     if (draft) await markIfSecond(env, note, draft);

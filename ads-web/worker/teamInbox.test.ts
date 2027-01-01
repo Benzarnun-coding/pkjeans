@@ -9,6 +9,8 @@ const mig = (f: string) => readFileSync(new URL(`../migrations/${f}`, import.met
 const SCHEMA = `CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE grok_ads (set_id INTEGER PRIMARY KEY, code TEXT NOT NULL, status TEXT NOT NULL, campaign_id TEXT);
 ${mig('0078_team_notes.sql')}\n${mig('0083_team_notes_scope.sql')}`;
+/** The notes below are dated 30 Nov 2026; the 30-day window is counted from then, not from today. */
+const NOW = new Date('2026-11-30T10:00:00.000Z');
 const msg = (id: string, over: Partial<DiscordMsg> = {}): DiscordMsg => ({ id, content: 'ข้อความ', author: { id: '1', username: 'maxpollawat' }, timestamp: '2026-11-30T09:42:00.000Z', ...over });
 
 test('only replies to the bot or mentions of it, never the bot itself or empty texts', () => {
@@ -53,8 +55,8 @@ test('Max\'s 3-colour reply: answered in the thread, remembered, and given to th
     assert.match(posts[0].content, /จดไว้ใช้กับภาพถัดไป/);
     assert.deepEqual(await inboxStep(env, ask, { now }), { read: 0, answered: 0, empty: 0 }); // 5-minute gate
   } finally { globalThis.fetch = orig; }
-  assert.match(await teamInstructions(d1, 'image'), /ภาพโชว์ 3 สีของรุ่น ดำ กรม เทา \(maxpollawat 11-30\)/);
-  assert.equal(await teamInstructions(d1, 'caption'), '');
+  assert.match(await teamInstructions(d1, 'image', '', 8, NOW), /ภาพโชว์ 3 สีของรุ่น ดำ กรม เทา \(maxpollawat 11-30\)/);
+  assert.equal(await teamInstructions(d1, 'caption', '', 8, NOW), '');
 });
 
 test('a picture or caption request never tags anyone, even if the AI says a person should look', () => {
@@ -99,13 +101,13 @@ test('team notes: per product, general lessons for all', async () => {
   const { d1, posts } = await maxRejects();
   assert.match(posts[1].content, /ภาพถัดไป ของ 444\/1: ต้องเห็นลายกระเป๋าหลัง/);
   assert.match(posts[0].content, /ภาพถัดไปทุกรุ่น: พื้นหลังสว่าง/);
-  const for444 = await teamInstructions(d1, 'image', '444/3');
+  const for444 = await teamInstructions(d1, 'image', '444/3', 8, NOW);
   assert.match(for444, /ลายกระเป๋าหลังใบโพธิ์ .*จากโพสต์ 444\/1/);
   assert.match(for444, /พื้นหลังสว่าง/);
-  const for501 = await teamInstructions(d1, 'image', '501/1');
+  const for501 = await teamInstructions(d1, 'image', '501/1', 8, NOW);
   assert.doesNotMatch(for501, /ใบโพธิ์/);
   assert.match(for501, /พื้นหลังสว่าง/);
-  assert.doesNotMatch(await teamInstructions(d1, 'image'), /ใบโพธิ์/);
+  assert.doesNotMatch(await teamInstructions(d1, 'image', '', 8, NOW), /ใบโพธิ์/);
 });
 
 test('a rejected running post: switch off says what it would do, switch on pauses it', async () => {

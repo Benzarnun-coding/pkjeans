@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { claimNote, WAITING } from './autoFill.ts';
+import { claimNote, metaLimited, WAITING } from './autoFill.ts';
 import { sqliteD1 } from './sqliteD1.ts';
 
 test('a note is filled by one webhook delivery only: a re-sent delivery finds it taken or done', async () => {
@@ -13,4 +13,10 @@ test('a note is filled by one webhook delivery only: a re-sent delivery finds it
   assert.equal((raw.prepare("SELECT fill_error FROM order_notes WHERE mid = 'm1'").get() as any).fill_error, WAITING); // the sweep retries it if cut short
   raw.exec(`UPDATE order_notes SET filled_at = '2026-10-15T10:01:00Z', fill_error = NULL WHERE mid = 'm2'`);
   assert.equal(await claimNote(d1, 'm2'), false);  // already filled
+});
+
+test('Meta call limit waits for the sweep; any other error still goes to a person', () => {
+  assert.equal(metaLimited('Meta GET me/accounts: (#4) Application request limit reached'), true);
+  assert.equal(metaLimited('Meta GET me/accounts: (#100) Missing perms'), false);
+  assert.equal(metaLimited('ไม่พบรุ่น 1172 ใน Page365'), false);
 });

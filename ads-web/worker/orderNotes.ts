@@ -82,6 +82,9 @@ function normaliseNote(text: string | null | undefined): string {
     // 14 Nov "KZ072 ไซร์M 2", 6 Nov "501//1 36": a misspelt ไซส์, a doubled slash.
     .replace(/ไซร์|ไซต์/g, 'ไซส์')
     .replace(/\/{2,}/g, '/')
+    // 31 Dec "NI9-3/-5/-2 36 1", and an invisible character pasted in front of a code.
+    .replace(/\/-(?=\d)/g, '/')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
     // 26–29 Dec "501/1,2,3", "Ck-002,003", "D01,02": the model once, then only the part that changes.
     .replace(SHORT_CODES, shortCodes)
     // 19 Nov "KZ-072 sz XL": a space between the size word and the size.
@@ -162,7 +165,10 @@ export function parseOrderNote(text: string | null | undefined): ParsedNote | nu
     }
     // Thai letters or anything long → not an order note at all (keeps addresses and chat out of storage).
     // A quantity may be written "2ตัว", "2 ชิ้น" or "x2" (15 Oct).
-    const plain = line.replace(/(?:^|\s)x\s*(\d{1,2})(?=\s|$)/gi, ' $1').replace(/(\d{1,2})\s*(?:ตัว|ชิ้น|ตว)(?=\s|$)/g, '$1').trim();
+    const plain = line.replace(/(?:^|\s)x\s*(\d{1,2})(?=[\s,]|$)/gi, ' $1').replace(/(\d{1,2})\s*(?:ตัว|ชิ้น|ตว)(?=\s|$)/g, '$1').trim();
+    // One model on the line stays with parseLine below (its colour lines depend on it).
+    const groups = parseLine(plain) ? null : parseGroups(plain);
+    if (groups) { items.push(...groups); above = null; bare = null; continue; }
     if (plain.length > 60 || /[฀-๿]/.test(plain.replace(/เอว|ไซส์|ไซซ์/g, ''))) return null;
     const parsed = parseLine(plain) ?? parseMultiSize(plain);
     bare = null;
@@ -213,6 +219,34 @@ function parseLine(line: string): NoteItem[] | null {
   const qty = rest.length ? Number(rest[0]) : 1;
   const size = sizeOf(tok[sizeAt]);
   return codes.flatMap((c) => expandCode(c)).map((code) => ({ code, prefix: skuPrefix(code), size, qty }));
+}
+
+/**
+ * Several models on one line, each with its own size and quantity (26–31 Dec, 60+ bills left empty):
+ * "501/1 36 1, 501/2 36 1" · "NI9-1 32 2 / NI9-5 32 1 /" · "501/3 sz31 2 501/1 sz31 1" · "501/2 sz30 1, sz31 1".
+ * Strict: every word must be a code, a size or a quantity in that order, else null (the line stays unread). A bare
+ * number after a size is only ever a quantity (1–20); another size for the same code must be written "sz31".
+ */
+function parseGroups(line: string): NoteItem[] | null {
+  if (/\d{5,}/.test(line)) return null;
+  const tok = line.split(/[\s,]+/).filter((x) => x && x !== '/');
+  const out: NoteItem[] = [];
+  let i = 0;
+  while (i < tok.length) {
+    const codes: string[] = [];
+    while (i < tok.length && CODE.test(tok[i]) && !SIZE.test(tok[i]) && !/^\d{1,2}$/.test(tok[i])) codes.push(tok[i++]);
+    if (!codes.length) return null;
+    const all = codes.flatMap((c) => expandCode(c));
+    let sizes = 0;
+    while (i < tok.length && SIZE.test(tok[i]) && (sizes === 0 || SIZE_WORD.test(tok[i]))) {
+      const size = sizeOf(tok[i++]);
+      const qty = i < tok.length && /^(?:[1-9]|1\d|20)$/.test(tok[i]) ? Number(tok[i++]) : 1;
+      out.push(...all.map((code) => ({ code, prefix: skuPrefix(code), size, qty })));
+      sizes++;
+    }
+    if (!sizes) return null;
+  }
+  return out.length ? out : null;
 }
 
 /** "501/1/2" → 501/1, 501/2 · "Ni9-1-2-5" → NI9-1, NI9-2, NI9-5 · "200" → 200. */

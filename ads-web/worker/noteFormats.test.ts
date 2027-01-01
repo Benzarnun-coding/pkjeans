@@ -68,6 +68,24 @@ export const NOTE_FORMATS: [string, string][] = [
   ["Cod299\nD01,02 เอว34", "D01 34, D02 34 | cod 299"],
   ["Cod699\nKz-070,071,072 4xl", "KZ-070 4XL, KZ-071 4XL, KZ-072 4XL | cod 699"],
   ["Cod449\nOri-01,02,05 เอว34", "ORI-01 34, ORI-02 34, ORI-05 34 | cod 449"],
+  // 26–31 Dec: several models on one line, each with its size and quantity (51 bills left empty on 31 Dec alone).
+  ["501/1 36 1, 501/2 36 1, 501/3 36 1 COD599", "501/1 36, 501/2 36, 501/3 36 | cod 599"],
+  ["501/3 30 1, 501/2 30 2 COD 599", "501/3 30, 501/2 30 ×2 | cod 599"],
+  ["NI9-1 34 1, NI9-2 34 1, NI9-3 34 1 โอน 499", "NI9-1 34, NI9-2 34, NI9-3 34 | transfer 499"],
+  ["D01 34 1, D02 34 1, 200/3 34 1 โอน 597", "D01 34, D02 34, 200/3 34 | transfer 597"],
+  ["CK-001 34 1, CK-002 34 2 COD 599", "CK-001 34, CK-002 34 ×2 | cod 599"],
+  ["NI9-1 32 2 / NI9-5 32 1 / COD 549", "NI9-1 32 ×2, NI9-5 32 | cod 549"],
+  ["501/2 31 1 / Z-013 31 1 / COD 788", "501/2 31, Z-013 31 | cod 788"],
+  ["501/2 36 1 / COD 239", "501/2 36 | cod 239"],
+  ["ORI-01 34 1 / ORI-02 34 1 / ORI-05 34 1 COD 449", "ORI-01 34, ORI-02 34, ORI-05 34 | cod 449"],
+  ["009-1 32 1 009-2 32 1 COD 299", "009-1 32, 009-2 32 | cod 299"],
+  ["501/3 sz31 2 501/1 sz31 1 COD 599", "501/3 31 ×2, 501/1 31 | cod 599"],
+  ["501/1/2 sz30 501/2 sz34 COD 549", "501/1 30, 501/2 30, 501/2 34 | cod 549"],
+  ["NI9-1 sz30 2 NI9-2 sz30 1\nCOD 549", "NI9-1 30 ×2, NI9-2 30 | cod 549"],
+  ["501/2 sz30 1, sz31 1, sz36 1 cod 599", "501/2 30, 501/2 31, 501/2 36 | cod 599"],
+  ["501/1 sz32 x2, 501/2 sz32 x1, cod 599", "501/1 32 ×2, 501/2 32 | cod 599"], // 23 Dec
+  ["NI9-3/-5/-2 36 1\nCOD 549", "NI9-3 36, NI9-5 36, NI9-2 36 | cod 549"],
+  ["\u200b501/2 28 2\n501/3 28 1\nCOD 599", "501/2 28 ×2, 501/3 28 | cod 599"],
   ["cod448\n301/1,200 34", "301/1 34, 200 34 | cod 448"], // made up: a full code after the comma stays itself
 ];
 
@@ -87,6 +105,11 @@ const show = (t: string) => {
 
 test('every format the admins have typed is read', () => {
   for (const [text, want] of NOTE_FORMATS) assert.equal(show(text), want, JSON.stringify(text));
+});
+
+test('a line with a number that is neither size nor quantity stays unread, never guessed', () => {
+  for (const text of ['501/1 30 1 2 501/2 30 1 cod 599', '501/1 30 31 501/2 30 1 cod 599', '501/1 501/2 cod 448 501/3 cod 448'])
+    assert.ok(!parseOrderNote(text) || parseOrderNote(text)!.unknown.length, text);
 });
 
 test('customer details and chat are never read as notes', () => {

@@ -71,11 +71,11 @@ export async function readNote(ask: (system: string, content: unknown) => Promis
  * The instructions the writers get for one product: the general ones and those about its family, newest first, one
  * per line, the last 30 days. Without a code only the general ones.
  */
-export async function teamInstructions(db: D1Database, kind: 'image' | 'caption', code = '', limit = 8): Promise<string> {
+export async function teamInstructions(db: D1Database, kind: 'image' | 'caption', code = '', limit = 8, now = new Date()): Promise<string> {
   type Row = { instruction: string; author: string; at: string; code: string; scope: string };
   const { results } = await db.prepare(
-    `SELECT instruction, author, at, code, scope FROM team_notes WHERE kind IN (?1, 'ads') AND instruction != '' AND active = 1 AND at >= datetime('now', '-30 days') ORDER BY at DESC LIMIT 200`,
-  ).bind(kind).all<Row>().catch(() => ({ results: [] as Row[] }));
+    `SELECT instruction, author, at, code, scope FROM team_notes WHERE kind IN (?1, 'ads') AND instruction != '' AND active = 1 AND at >= datetime(?2, '-30 days') ORDER BY at DESC LIMIT 200`,
+  ).bind(kind, now.toISOString()).all<Row>().catch(() => ({ results: [] as Row[] }));
   const fam = family(code);
   const mine = results.filter((r) => r.scope !== 'product' || !r.code || (fam && family(r.code) === fam)).slice(0, limit);
   if (!mine.length) return '';
