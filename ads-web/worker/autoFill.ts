@@ -128,6 +128,15 @@ export async function ensureDraft(env: AutoEnv, note: StoredNote): Promise<{ dra
       }
     }
   }
+  // The draft this note already has (1 Jan: 51 notes read after a parser fix, their chats no longer among the latest 200):
+  // by its number, and only while it is this customer's — a deleted draft's number goes to someone else's bill.
+  if (!draft && note.fill_order_no) {
+    const mine = await billByNo(env, note.fill_order_no);
+    if (mine && mine.customer_fbid === note.psid && !['voided', 'expired'].includes(mine.stage)) {
+      if (mine.stage !== 'draft') return { draft: null, billed: mine };
+      draft = mine;
+    }
+  }
   if (!draft) draft = await findDraft(env, note.psid, note.at);
   if (draft?.items.length) {
     const other = await otherNoteOn(env.DB, draft.no, note);
